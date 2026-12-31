@@ -1094,30 +1094,43 @@
   }
 
   // ---- 空房间快捷入口：一进房就显示「片库热门」海报，点一下直接开播 ----
-  let quickLoaded = false, quickLoading = false;
-  async function loadQuickPicks() {
-    if (quickLoaded || quickLoading) return;
+  let quickLoaded = false, quickLoading = false, quickIdx = 0;
+  async function loadQuickPicks(force) {
+    if (quickLoading) return;
+    if (!force && quickLoaded) return;
     quickLoading = true;
     try {
       const views = await embyGet('/emby/UserViews', { ttl: 300000 });
-      const libs = (views.Items || []).filter(x => x.CollectionType !== 'playlists' && x.CollectionType !== 'boxsets');
-      const lib = libs.find(l => /1080p|手机可播/.test(l.Name || '')) || libs[0];
-      if (!lib) return;
-      const d = await embyGet('/emby/Users/u1/Items?ParentId=' + encodeURIComponent(lib.Id) + '&Recursive=true&StartIndex=0&Limit=10&Fields=Overview', { ttl: 120000 });
-      const raw = (d.Items || []).slice(0, 12);
-      const items = raw.filter(it => !(it && it.Playable === false)).slice(0, 10);
-      if (!items.length) return;
-      const row = $('#quick-row');
-      row.innerHTML = '';
-      items.forEach(it => row.appendChild(makeCard(it)));
-      $('#quick-picks').classList.remove('hidden');
-      quickLoaded = true;
+      const all = (views.Items || []).filter(x => x.CollectionType !== 'playlists' && x.CollectionType !== 'boxsets');
+      // 优先 py 源（4K专区 / 臻彩4K / 椰子4K —— 现在真能播的），其次其它库
+      const cands = all.filter(l => /^pyv:/.test(l.Id || '')).concat(all.filter(l => !/^pyv:/.test(l.Id || '')));
+      if (!cands.length) return;
+      const tries = Math.min(cands.length, 12);
+      for (let k = 0; k < tries; k++) {
+        const lib = cands[quickIdx % cands.length]; quickIdx++;
+        let d;
+        try {
+          d = await embyGet('/emby/Users/u1/Items?ParentId=' + encodeURIComponent(lib.Id) + '&Recursive=true&StartIndex=0&Limit=14&Fields=Overview', { ttl: 60000 });
+        } catch (e) { continue; }
+        const items = (d.Items || []).filter(it => !(it && it.Playable === false)).slice(0, 10);
+        if (!items.length) continue;
+        const row = $('#quick-row');
+        row.innerHTML = '';
+        items.forEach(it => row.appendChild(makeCard(it)));
+        const lab = $('#quick-label');
+        if (lab) lab.textContent = (lib.Name || '片库') + ' · 点海报直接开播';
+        $('#quick-picks').classList.remove('hidden');
+        quickLoaded = true;
+        return;
+      }
     } catch (e) {
       // 片库暂时不可达：静默隐藏，用户仍可点「打开完整片库 / 内置演示片」
     } finally {
       quickLoading = false;
     }
   }
+  const quickNextBtn = $('#btn-quick-next');
+  if (quickNextBtn) quickNextBtn.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); loadQuickPicks(true); });
 
   async function loadLib(id) {
     E.libId = id; E.mode = 'lib'; E.q = ''; E.seriesItem = null;

@@ -230,7 +230,7 @@ def stream_one(conn, path, headers):
         "Cache-Control: no-store",
     ]
     if status == 206 and cr:
-        hdrs.append(cr)
+        hdrs.append("Content-Range: " + cr)
     if cl and (status == 200 or cr):
         hdrs.append("Content-Length: " + cl)
     hdrs.append("Connection: close")
