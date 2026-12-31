@@ -95,6 +95,163 @@ def emby_proxy(base, path):
     return code, body
 
 
+# ---------------------------------------------------------------- 流代理（/stream）
+# 浏览器不直连网盘 CDN，而是走本服务：服务端代取签名链接 + 透传 Range + 403 自动重取。
+STREAM_UA = ("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
+             "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1")
+_STREAM_SIGNED = {}   # item_id -> (direct_stream_url, ts)
+
+def _signed_url_for(item_id, force=False):
+    """取（新鲜）DirectStreamUrl；命中 90s 缓存则秒回，否则现查 PlaybackInfo。"""
+    now = time.time()
+    with _PROXY_LOCK:
+        hit = _STREAM_SIGNED.get(item_id)
+        if not force and hit and now - hit[1] < 90:
+            return hit[0]
+    code, body = emby_proxy("", "/emby/Items/" + urllib.parse.quote(item_id, safe="") + "/PlaybackInfo")
+    url = None
+    if code == 200:
+        try:
+            d = json.loads(body)
+            ms = d.get("MediaSources") or []
+            if ms and ms[0].get("DirectStreamUrl"):
+                url = ms[0]["DirectStreamUrl"]
+        except Exception:
+            url = None
+    if url:
+        with _PROXY_LOCK:
+            if len(_STREAM_SIGNED) > 200:
+                _STREAM_SIGNED.clear()
+            _STREAM_SIGNED[item_id] = (url, now)
+        return url
+    return (hit[0] if (not force and hit) else None)
+
+def _rewrite_m3u8(text, base):
+    out = []
+    for line in text.splitlines():
+        s_ = line.strip()
+        if s_ and not s_.startswith("#") and (s_.startswith("http") or s_.startswith("/") or s_.endswith((".ts", ".m4s", ".m4v", ".m4a"))):
+            full = s_ if s_.startswith("http") else urllib.parse.urljoin(base, s_)
+            host = urllib.parse.urlparse(full).netloc
+            if host.endswith("onrender.com") and host != "watchparty-jmwx.onrender.com":
+                out.append("/stream?u=" + urllib.parse.quote(full, safe="") + "&c=m3u8")
+            elif "watchparty" in host:
+                out.append(s_)
+            else:
+                out.append("/stream?u=" + urllib.parse.quote(full, safe="") )
+        else:
+            out.append(line)
+    return "\n".join(out)
+
+def _open_upstream(url, range_hdr):
+    hdrs = {"User-Agent": STREAM_UA, "Referer": EMBY_BASE + "/", "Accept": "*/*"}
+    if range_hdr:
+        hdrs["Range"] = range_hdr
+    return urllib.request.urlopen(urllib.request.Request(url, headers=hdrs), timeout=120)
+
+def stream_one(conn, path, headers):
+    """GET /stream?i=<emby_id>[&c=mp4|m3u8]  或  /stream?u=<url>[&c=..]"""
+    qs = path.split("?", 1)[1] if "?" in path else ""
+    q = urllib.parse.parse_qs(qs)
+    u = (q.get("u") or [""])[0]
+    i = (q.get("i") or [""])[0]
+    c = (q.get("c") or [""])[0].lower()
+    rng = headers.get("range", "")
+
+    upstream = None
+    if i:
+        upstream = _signed_url_for(i, force=False)
+    if not upstream:
+        upstream = u
+    if not upstream or not (upstream.startswith("http://") or upstream.startswith("https://")):
+        send_http(conn, 400, "text/plain", b"bad stream url")
+        return
+
+    resp = None
+    for attempt in (1, 2):
+        try:
+            resp = _open_upstream(upstream, rng)
+            break
+        except urllib.error.HTTPError as e:
+            retriable = e.code in (403, 404, 410, 500, 502, 503, 504)
+            if attempt == 1 and retriable and i:
+                fresh = _signed_url_for(i, force=True)   # 重新取签名
+                if fresh and fresh != upstream:
+                    upstream = fresh
+                    continue
+            try:
+                body = e.read(4096)
+            except Exception:
+                body = b""
+            send_http(conn, e.code, "application/octet-stream", body)
+            return
+        except Exception as e:
+            send_http(conn, 502, "application/json", json.dumps({"error": "upstream: %s" % e}).encode())
+            return
+
+    base_url = resp.geturl()
+    ctype = (resp.headers.get("Content-Type") or "").split(";")[0].strip()
+    looks_m3u8 = ("m3u8" in c) or (base_url.endswith(".m3u8")) or (c == "m3u8") or (ctype in ("application/vnd.apple.mpegurl", "application/x-mpegurl"))
+    # 内容嗅探：首字节是 #EXTM3U
+    peek = b""
+    if not looks_m3u8:
+        first = resp.read(6)
+        peek = first
+        if first.startswith(b"#EXTM3U"):
+            looks_m3u8 = True
+
+    if looks_m3u8:
+        body = peek + resp.read(256 * 1024) if peek else resp.read(256 * 1024)
+        text = body.decode("utf-8", "replace")
+        text = _rewrite_m3u8(text, base_url)
+        out = text.encode("utf-8")
+        hdrs = [
+            "HTTP/1.1 200 OK",
+            "Content-Type: application/vnd.apple.mpegurl; charset=utf-8",
+            f"Content-Length: {len(out)}",
+            "Access-Control-Allow-Origin: *",
+            "Cache-Control: no-store",
+            "Connection: close",
+        ]
+        conn.sendall(("\r\n".join(hdrs) + "\r\n\r\n").encode("latin-1") + out)
+        return
+
+    # 普通媒体（mp4/webm）：透传 200/206 + Range
+    status = 206 if (rng and resp.status in (206, 200)) else (resp.status if resp.status in (200, 206) else 200)
+    status = 206 if resp.status == 206 else 200
+    cr = resp.headers.get("Content-Range")
+    cl = resp.headers.get("Content-Length")
+    final_ctype = ctype if ctype.startswith("video/") or ctype.startswith("application/x-mpegurl") else "application/octet-stream"
+    hdrs = [
+        "HTTP/1.1 %d %s" % (status, "Partial Content" if status == 206 else "OK"),
+        "Content-Type: " + final_ctype,
+        "Accept-Ranges: bytes",
+        "Access-Control-Allow-Origin: *",
+        "Cache-Control: no-store",
+    ]
+    if status == 206 and cr:
+        hdrs.append(cr)
+    if cl and (status == 200 or cr):
+        hdrs.append("Content-Length: " + cl)
+    hdrs.append("Connection: close")
+    conn.sendall(("\r\n".join(hdrs) + "\r\n\r\n").encode("latin-1"))
+    if peek:
+        try:
+            conn.sendall(peek)
+        except Exception:
+            return
+    while True:
+        try:
+            chunk = resp.read(256 * 1024)
+        except Exception:
+            break
+        if not chunk:
+            break
+        try:
+            conn.sendall(chunk)
+        except Exception:
+            break
+
 # ---------------------------------------------------------------- 房间状态
 
 LOCK = threading.RLock()
@@ -639,6 +796,9 @@ def handle_conn(conn, addr):
         conn.settimeout(15)
         # 视频 Range
         clean = path.split("?")[0]
+        if clean == "/stream":
+            stream_one(conn, path, headers)
+            return
         fp = os.path.join(STATIC, os.path.normpath(clean.lstrip("/")))
         if clean.lower().endswith((".mp4", ".webm", ".mkv")) and os.path.isfile(fp):
             serve_range(conn, fp, headers)

@@ -318,7 +318,8 @@
     }
 
     const url = video.url;
-    if (/\.m3u8(\?|$)/i.test(url) || /\.m3u8/i.test(url)) {
+    const wantHls = video.kind === 'hls' || /\.m3u8(\?|$)/i.test(url) || /[?&]c=m3u8(\b|&|$)/i.test(url);
+    if (wantHls) {
       loadHls(url);
     } else {
       v.src = url;
@@ -1231,9 +1232,20 @@
       if (url.charAt(0) === '/') url = base + url;
       const name = item.Name || '视频';
       const title = (parentName && parentName !== name && name.indexOf(parentName) < 0) ? parentName + ' · ' + name : name;
-      if ((m.Container || '').toLowerCase() === 'mkv') toast('MKV 片源浏览器可能放不了，黑屏就换一部', 3200);
-      S.lastEmbyItem = { Id: item.Id, Name: name }; S.embyRetried = false;
-      send({ t: 'video', video: { url: url, title: title.slice(0, 110), kind: 'auto' } });
+      const isM3U8 = /m3u8|mpegurl/i.test(url + ' ' + (m.Container || ''));
+      const mkv = (m.Container || '').toLowerCase() === 'mkv';
+      if (mkv) toast('MKV 片源浏览器可能放不了，黑屏就换一部', 3200);
+      S.lastEmbyItem = { Id: item.Id, Name: name, m3u8: isM3U8 }; S.embyRetried = false;
+      // 有真实后端 → 走 /stream 服务端代理（防签名过期/403/CORS）；本地标签模式 → 直连
+      let vurl, vkind;
+      if (S.local) {
+        vurl = url;
+        vkind = isM3U8 ? 'hls' : 'auto';
+      } else {
+        vurl = '/stream?i=' + encodeURIComponent(item.Id) + (isM3U8 ? '&c=m3u8' : '');
+        vkind = isM3U8 ? 'hls' : 'auto';
+      }
+      send({ t: 'video', video: { url: vurl, title: title.slice(0, 110), kind: vkind } });
       closeSource();
     } catch (e) {
       toast('解析片源失败：' + (e.message || e), 3200);
