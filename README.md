@@ -110,6 +110,20 @@ Render 免费 Web Service 15 分钟没人访问就会休眠（下次打开要 30
 - 仓库里带了 `.github/workflows/keepalive.yml`：GitHub Actions 每 10 分钟 `curl` 一次 `/health`，把 15 分钟的空闲计时器清零，免费公开仓库 Actions 不花额度
 - 注意：公开仓库 60 天没有任何提交，GitHub 会自动停用定时工作流 —— 偶尔提交一次或去 Actions 点一次「Run workflow」即可恢复
 - 想更稳可以再挂一个外部监控（cron-job.org / UptimeRobot 免费版 5 分钟一次）当双保险；升级 Render Starter（约 $7/月）则彻底不用管
+- 工作流文件就在仓库 `.github/workflows/keepalive.yml`（如因权限没推上去：GitHub 网页 → Add file → Create new file → 文件名填 `.github/workflows/keepalive.yml` → 粘贴下面内容 → Commit）：
+
+```yaml
+name: keepalive
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch: {}
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - run: curl -sS -m 40 -o /dev/null -w "health: %{http_code}\n" "https://watchparty-jmwx.onrender.com/health" || true
+```
 
 > 小贴士：MediaHub 里有的条目上游已失效会返回 `NoMediaError`，弹窗底部会提示「拿不到可播地址，换一部试试」；`mkv` 容器浏览器多半放不了，挑 `mp4` 的更稳（「1080p·手机可播」这个库命中率较高）。
 
