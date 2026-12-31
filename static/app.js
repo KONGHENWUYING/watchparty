@@ -1081,11 +1081,16 @@
     const grid = $('#emby-grid');
     grid.style.display = '';
     if (!append) grid.innerHTML = '';
-    if (!items.length && !append) {
-      grid.innerHTML = '<div class="chat-empty" style="grid-column:1/-1">这里没有内容</div>';
+    // MediaHub 的可播性预检：Playable === false 的（死链/MKV/无源）不显示
+    const all = items || [];
+    const show = all.filter(it => !(it && it.Playable === false));
+    if (!show.length && !append) {
+      const hid = all.length;
+      grid.innerHTML = '<div class="chat-empty" style="grid-column:1/-1">' +
+        (hid ? ('这 ' + hid + ' 部目前都不可播（死链 / 仅 MKV / 无源），换个片库试试') : '这里没有内容') + '</div>';
       return;
     }
-    items.forEach(it => grid.appendChild(makeCard(it)));
+    show.forEach(it => grid.appendChild(makeCard(it)));
   }
 
   // ---- 空房间快捷入口：一进房就显示「片库热门」海报，点一下直接开播 ----
@@ -1099,7 +1104,8 @@
       const lib = libs.find(l => /1080p|手机可播/.test(l.Name || '')) || libs[0];
       if (!lib) return;
       const d = await embyGet('/emby/Users/u1/Items?ParentId=' + encodeURIComponent(lib.Id) + '&Recursive=true&StartIndex=0&Limit=10&Fields=Overview', { ttl: 120000 });
-      const items = (d.Items || []).slice(0, 10);
+      const raw = (d.Items || []).slice(0, 12);
+      const items = raw.filter(it => !(it && it.Playable === false)).slice(0, 10);
       if (!items.length) return;
       const row = $('#quick-row');
       row.innerHTML = '';
@@ -1126,7 +1132,8 @@
       E.items = d.Items || [];
       E.total = d.TotalRecordCount != null ? d.TotalRecordCount : E.items.length;
       renderItems(E.items, false);
-      embySetStatus('《' + esc(lib.Name || id) + '》共 <b>' + E.total + '</b> 部 · 点海报选片');
+      const hidN = (E.items || []).filter(it => it && it.Playable === false).length;
+      embySetStatus('《' + esc(lib.Name || id) + '》共 <b>' + E.total + '</b> 部' + (hidN ? ('（本页已隐藏 ' + hidN + ' 部不可播）') : '') + ' · 点海报选片');
       $('#emby-more-wrap').classList.toggle('hidden', E.items.length >= E.total);
     } catch (e) {
       embySetStatus('读取片库失败：' + esc(e.message || e), true);
