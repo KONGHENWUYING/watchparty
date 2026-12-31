@@ -286,6 +286,7 @@
     const has = !!(S.video && (S.video.kind !== 'local' || $('#video').classList.contains('has-src')));
     $('#empty').classList.toggle('hidden', has);
     $('#video').classList.toggle('has-src', has && $('#video').getAttribute('src') || !!S.hls || !!S.objectUrl);
+    if (!has) loadQuickPicks();
   }
 
   function setVideo(video, opts) {
@@ -993,6 +994,26 @@
     return embyBase() + '/emby/Items/' + encodeURIComponent(id) + '/Images/Primary?maxWidth=300&quality=80&api_key=x';
   }
 
+  function makeCard(it) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'ci';
+    b.dataset.id = it.Id;
+    const badge = it.Type === 'Series' ? '剧集' : (it.Type === 'Episode' ? '单集' : '');
+    b.innerHTML =
+      '<span class="ci-poster"><span class="ci-ph">🎞️</span>' +
+      (badge ? '<span class="ci-badge">' + badge + '</span>' : '') + '</span>' +
+      '<span class="ci-name">' + esc(clip(it.Name || '未命名', 26)) + '</span>';
+    const img = document.createElement('img');
+    img.loading = 'lazy';
+    img.alt = '';
+    img.src = posterUrl(it.Id);
+    img.onerror = () => { try { img.remove(); } catch (e) {} };
+    b.querySelector('.ci-poster').prepend(img);
+    b.addEventListener('click', () => onItemClick(it, b));
+    return b;
+  }
+
   function renderItems(items, append) {
     const grid = $('#emby-grid');
     grid.style.display = '';
@@ -1001,25 +1022,32 @@
       grid.innerHTML = '<div class="chat-empty" style="grid-column:1/-1">这里没有内容</div>';
       return;
     }
-    items.forEach(it => {
-      const b = document.createElement('button');
-      b.type = 'button';
-      b.className = 'ci';
-      b.dataset.id = it.Id;
-      const badge = it.Type === 'Series' ? '剧集' : (it.Type === 'Episode' ? '单集' : '');
-      b.innerHTML =
-        '<span class="ci-poster"><span class="ci-ph">🎞️</span>' +
-        (badge ? '<span class="ci-badge">' + badge + '</span>' : '') + '</span>' +
-        '<span class="ci-name">' + esc(clip(it.Name || '未命名', 26)) + '</span>';
-      const img = document.createElement('img');
-      img.loading = 'lazy';
-      img.alt = '';
-      img.src = posterUrl(it.Id);
-      img.onerror = () => { try { img.remove(); } catch (e) {} };
-      b.querySelector('.ci-poster').prepend(img);
-      b.addEventListener('click', () => onItemClick(it, b));
-      grid.appendChild(b);
-    });
+    items.forEach(it => grid.appendChild(makeCard(it)));
+  }
+
+  // ---- 空房间快捷入口：一进房就显示「片库热门」海报，点一下直接开播 ----
+  let quickLoaded = false, quickLoading = false;
+  async function loadQuickPicks() {
+    if (quickLoaded || quickLoading) return;
+    quickLoading = true;
+    try {
+      const views = await embyGet('/emby/UserViews', { ttl: 300000 });
+      const libs = (views.Items || []).filter(x => x.CollectionType !== 'playlists' && x.CollectionType !== 'boxsets');
+      const lib = libs.find(l => /1080p|手机可播/.test(l.Name || '')) || libs[0];
+      if (!lib) return;
+      const d = await embyGet('/emby/Users/u1/Items?ParentId=' + encodeURIComponent(lib.Id) + '&Recursive=true&StartIndex=0&Limit=10&Fields=Overview', { ttl: 120000 });
+      const items = (d.Items || []).slice(0, 10);
+      if (!items.length) return;
+      const row = $('#quick-row');
+      row.innerHTML = '';
+      items.forEach(it => row.appendChild(makeCard(it)));
+      $('#quick-picks').classList.remove('hidden');
+      quickLoaded = true;
+    } catch (e) {
+      // 片库暂时不可达：静默隐藏，用户仍可点「打开完整片库 / 内置演示片」
+    } finally {
+      quickLoading = false;
+    }
   }
 
   async function loadLib(id) {

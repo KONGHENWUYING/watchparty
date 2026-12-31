@@ -32,6 +32,7 @@ watchparty/
   - 内置两部演示片（`media/demo1.mp4`、`media/demo2.mp4`），不联网也能试
   - **本地文件同看**：文件不上传，只在本机播放；大家各自选同一部片子，进度/暂停仍然同步
 - **房主控制**：房主可切换「人人可控 / 仅房主可控」；房主退出自动移交给最早加入的人
+- **空房间快捷入口**：一进房就能看到「片库热门」海报横排（拉的是 MediaHub 的 1080p·手机可播，取前 10 部），点海报直接开播；点「打开完整片库」再去搜索 / 换分类 / 看剧集
 - **本地模式（无服务器兜底）**：没有后端时（比如 Minis 内置预览），同一浏览器的多个标签页用 `BroadcastChannel` 互联，同样能试同步、聊天；部署服务器后自动走 WebSocket 跨设备
 
 ## 启动
@@ -102,6 +103,13 @@ docker run -d -p 8080:8080 watchparty
 - 非 PlaybackInfo 的结果在内存里缓存 120 秒（列表/分类秒开）；返回 502 表示上游不可达
 - 若代理不可用（静态托管 / Minis 预览），前端会自动直连 MediaHub（它带 `Access-Control-Allow-Origin: *`）
 - 选片后播放地址 = `PlaybackInfo → MediaSources[0].DirectStreamUrl`（MediaHub 会 302 到 webdav 直链或 m3u8，浏览器直接拉，不经本服务中转）
+
+### 防止 Render 免费实例休眠
+
+Render 免费 Web Service 15 分钟没人访问就会休眠（下次打开要 30–60 秒唤醒），**Render 平台本身不允许关掉这个行为**（只有升级到 Starter 付费实例才常驻）。免费方案是让它「一直有人来敲一下」：
+- 仓库里带了 `.github/workflows/keepalive.yml`：GitHub Actions 每 10 分钟 `curl` 一次 `/health`，把 15 分钟的空闲计时器清零，免费公开仓库 Actions 不花额度
+- 注意：公开仓库 60 天没有任何提交，GitHub 会自动停用定时工作流 —— 偶尔提交一次或去 Actions 点一次「Run workflow」即可恢复
+- 想更稳可以再挂一个外部监控（cron-job.org / UptimeRobot 免费版 5 分钟一次）当双保险；升级 Render Starter（约 $7/月）则彻底不用管
 
 > 小贴士：MediaHub 里有的条目上游已失效会返回 `NoMediaError`，弹窗底部会提示「拿不到可播地址，换一部试试」；`mkv` 容器浏览器多半放不了，挑 `mp4` 的更稳（「1080p·手机可播」这个库命中率较高）。
 

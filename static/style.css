@@ -454,3 +454,21 @@ input{font-family:inherit}
   .emby-grid{grid-template-columns:repeat(3,1fr);gap:8px}
   .ci-name{font-size:11px;height:2.95em}
 }
+
+/* ============================== 空房间：片库快捷入口 ============================== */
+.quick-wrap{width:100%;max-width:620px;margin:2px 0 4px}
+.quick-title{font-size:11.5px;color:#7c869c;margin-bottom:8px;letter-spacing:.3px}
+.quick-row{display:flex;gap:8px;overflow-x:auto;padding:2px 2px 6px;scrollbar-width:none;-webkit-overflow-scrolling:touch}
+.quick-row::-webkit-scrollbar{display:none}
+.quick-row .ci{flex:0 0 104px;width:104px}
+.quick-row .ci-name{font-size:10.5px;padding:5px 5px 0;height:2.9em}
+.quick-row .ci-badge{font-size:9.5px;padding:1px 5px}
+@media (max-width:900px){
+  .quick-row .ci{flex-basis:94px;width:94px}
+  .empty{padding:16px 12px;gap:6px}
+  .empty-ic{font-size:36px}
+  .empty h3{font-size:17px;margin-top:0}
+  .empty p{font-size:12.5px}
+  .empty-btns{margin-top:8px}
+  .empty-btns .btn{padding:10px 14px;font-size:14px}
+}
