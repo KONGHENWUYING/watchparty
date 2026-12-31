@@ -243,8 +243,8 @@
   }
 
   function onCtl(m) {
-    const prev = S.play;
     S.play = { playing: !!m.playing, time: +m.time || 0, rate: +m.rate || 1, ts: +m.ts || serverNow() };
+    if (m.playing) S.showStart = false;
     if (m.byCid === cid) { syncNow(false); return; }  // 自己的回声，只做轻微校正
     const who = m.by || '有人';
     if (m.action === 'play') flashHud(who + ' 点了播放');
@@ -302,6 +302,8 @@
     $('#empty').classList.add('hidden');
     $('#loader').classList.remove('hidden');
     $('#bigplay').classList.add('hidden');
+    hideVideoError();
+    S.showStart = false;
     $('#video-title').textContent = '🎬 ' + (video.title || '正在播放');
     $('#video-title').classList.add('show');
     clearTimeout(S._titleTm);
@@ -396,11 +398,18 @@
       });
     };
     if (window.Hls) return start();
-    const s = document.createElement('script');
-    s.src = 'https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js';
-    s.onload = start;
-    s.onerror = () => { v.src = url; $('#loader').classList.add('hidden'); };
-    document.head.appendChild(s);
+    const loadScript = (src, ok, fail) => {
+      const sc = document.createElement('script');
+      sc.src = src; sc.onload = ok; sc.onerror = fail;
+      document.head.appendChild(sc);
+    };
+    // 先加载自己服务器上的 hls.js（离线 / 国内网络都稳），失败再退 CDN
+    loadScript('vendor/hls.min.js', start, () => {
+      loadScript('https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js', start, () => {
+        $('#loader').classList.add('hidden');
+        toast('HLS 播放库加载失败（m3u8 片源放不了），换一部 mp4 试试', 3600);
+      });
+    });
   }
 
   function onVideoMsg(m) {
@@ -411,6 +420,8 @@
     // 重置播放状态为暂停在 0
     if (!m.silent) S.play = { playing: false, time: 0, rate: 1, ts: serverNow() };
     updateEmptyState();
+    // 换片后是暂停状态：给一个醒目的大播放按钮（点一下才广播 play，全员开播）
+    if (!S.play.playing) { S.showStart = true; showBigPlay('点击开始播放'); }
   }
 
   // ------------------------------------------------------------------ 播放同步
@@ -423,12 +434,20 @@
   });
   videoEl.addEventListener('canplay', () => { $('#loader').classList.add('hidden'); });
   videoEl.addEventListener('waiting', () => { if (S.play.playing) $('#loader').classList.remove('hidden'); });
-  videoEl.addEventListener('playing', () => { $('#loader').classList.add('hidden'); $('#bigplay').classList.add('hidden'); });
+  videoEl.addEventListener('playing', () => {
+    $('#loader').classList.add('hidden');
+    hideBigPlay();
+    hideVideoError();
+    S.showStart = false;
+  });
   videoEl.addEventListener('error', () => {
     $('#loader').classList.add('hidden');
     if (!S.video) return;
+    const code = videoEl.error ? videoEl.error.code : 0;
+    const map = { 1: '播放被中断', 2: '网络错误（片源地址加载失败）', 3: '解码失败：格式或编码不支持（常见于 MKV / HEVC 片源）', 4: '地址失效或格式不支持' };
     toast('片源播放失败 ✕ 地址失效 / 跨域 / 格式不支持', 3600);
-    $('#bigplay').classList.add('hidden');
+    hideBigPlay();
+    showVideoError((map[code] || '未知错误') + (S.video && S.video.title ? '：《' + S.video.title + '》' : ''));
   });
 
   videoEl.addEventListener('play', () => { if (Date.now() < S.suppress) return; sendCtl('play'); });
@@ -453,6 +472,20 @@
     return p.playing ? p.time + (serverNow() - p.ts) * p.rate : p.time;
   }
 
+  function showBigPlay(text) {
+    const t = $('#bigplay-text');
+    if (t && text) t.textContent = text;
+    $('#bigplay').classList.remove('hidden');
+  }
+  function hideBigPlay() { $('#bigplay').classList.add('hidden'); }
+  function showVideoError(msg) {
+    const box = $('#verror');
+    if (!box) return;
+    $('#verror-msg').textContent = msg || '';
+    box.classList.remove('hidden');
+  }
+  function hideVideoError() { const box = $('#verror'); if (box) box.classList.add('hidden'); }
+
   function syncNow(force) {
     if (!S.video) return;
     const v = videoEl;
@@ -469,12 +502,12 @@
       if (pr && pr.catch) {
         pr.catch(() => {
           // 自动播放被浏览器拦截 → 显示“点击开始播放”
-          if (S.play.playing) $('#bigplay').classList.remove('hidden');
+          if (S.play.playing) showBigPlay('点击继续播放');
         });
       }
     } else {
       try { v.pause(); } catch (e) {}
-      $('#bigplay').classList.add('hidden');
+      if (!S.showStart) hideBigPlay();
     }
     let _d = null;
     try { if (v.readyState >= 2) _d = v.currentTime - exp; } catch (e) {}
@@ -482,13 +515,21 @@
   }
 
   $('#bigplay').addEventListener('click', () => {
-    $('#bigplay').classList.add('hidden');
-    S.suppress = Date.now() + 900;
+    hideBigPlay();
+    hideVideoError();
+    const wasPlaying = S.play.playing;
     const exp = expectedTime();
     if (Math.abs(videoEl.currentTime - exp) > 1.2) { try { videoEl.currentTime = exp; } catch (e) {} }
+    // 服务器状态本来就是播放：这只是解除浏览器的自动播放拦截，不广播
+    // 服务器状态是暂停：用户主动开播 → 不抑制 play 事件，让它广播 ctl play 给所有人
+    S.suppress = wasPlaying ? Date.now() + 900 : 0;
+    S.showStart = false;
     const pr = videoEl.play();
-    if (pr && pr.catch) pr.catch(() => { $('#bigplay').classList.remove('hidden'); });
+    if (pr && pr.catch) pr.catch(() => showBigPlay('点击开始播放'));
   });
+
+  const verrBtn = $('#verror-btn');
+  if (verrBtn) verrBtn.addEventListener('click', () => { hideVideoError(); openSource(); });
 
   // 漂移纠正循环
   setInterval(() => {

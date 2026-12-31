@@ -82,7 +82,7 @@
 
   <main class="stage">
     <div class="screen" id="screen">
-      <video id="video" playsinline webkit-playsinline controls preload="metadata"></video>
+      <video id="video" playsinline webkit-playsinline controls preload="auto"></video>
 
       <!-- 没有片源 -->
       <div id="empty" class="empty">
@@ -100,7 +100,13 @@
       </div>
 
       <div id="hud" class="hud hidden"></div>
-      <div id="bigplay" class="bigplay hidden"><div class="bigplay-btn">▶</div><span>点击开始播放</span></div>
+      <div id="bigplay" class="bigplay hidden"><div class="bigplay-btn">▶</div><span id="bigplay-text">点击开始播放</span></div>
+      <div id="verror" class="verror hidden">
+        <div class="verror-ic">⚠️</div>
+        <b>这个片源放不了</b>
+        <p id="verror-msg"></p>
+        <button id="verror-btn" class="btn primary sm" type="button">换个片源</button>
+      </div>
       <div id="loader" class="loader hidden"><div class="spinner"></div></div>
       <div id="reactions" class="reactions"></div>
       <div id="video-title" class="video-title"></div>
