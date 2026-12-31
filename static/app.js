@@ -1243,7 +1243,12 @@
       const d = await embyGet('/emby/Items/' + encodeURIComponent(item.Id) + '/PlaybackInfo', { noCache: true });
       const ms = d.MediaSources || [];
       if (!ms.length || (d.ErrorCode && d.ErrorCode !== 'Success')) {
-        toast('这部拿不到可播地址（' + (d.ErrorCode || '无片源') + '），换一部试试', 3200);
+        // 上游没有可播源：当场把它标成不可播并从列表里剔除（不用等后台预检跑完），免得反复点
+        try {
+          (E.items || []).forEach(x => { if (x && x.Id === item.Id) x.Playable = false; });
+          if (E.mode === 'lib' || E.mode === 'search') renderItems(E.items, false);
+        } catch (e2) {}
+        toast('这部拿不到可播地址（' + (d.ErrorCode || '无片源') + '），已从列表隐藏，换一部试试', 3200);
         return;
       }
       const m = ms[0];
