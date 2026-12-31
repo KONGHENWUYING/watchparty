@@ -1,11 +1,52 @@
 name: keepalive
+
+# 长循环 + 自我接力：一次 job 跑 5.5 小时，每 9 分钟 curl 一次 /health，
+# 把 Render 免费实例「15 分钟无访问就休眠」的计时器一直清零；
+# 结束前用 GitHub API 再排一次 workflow_dispatch，不依赖 GitHub 的 cron 调度
+# （免费公开仓库的 schedule 会被大幅延迟，实测每 10 分钟的 cron 几小时才跑一次）。
+#
+# 下面的 schedule 只是兜底：万一接力断了，6 小时后再试一次。
 on:
   schedule:
-    - cron: "*/10 * * * *"
+    - cron: "23 */6 * * *"
   workflow_dispatch: {}
+  # 只有这个 workflow 文件本身被改动时才触发（方便"推上去就开始跑第一条链"）
+  push:
+    paths:
+      - ".github/workflows/keepalive.yml"
+
+permissions:
+  actions: write
+  contents: read
+
+# 同一时间只跑一条链（新排的那次会排队，等当前这次跑完马上接上）
+concurrency:
+  group: watchparty-keepalive
+  cancel-in-progress: false
+
 jobs:
   ping:
     runs-on: ubuntu-latest
+    timeout-minutes: 350
     steps:
-      - run: |
-          curl -sS -m 40 -o /dev/null -w 'health: %{http_code}\n' "https://watchparty-jmwx.onrender.com/health" || true
+      - name: Ping /health every 9 min for 5.5h, then re-arm
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -u
+          INTERVAL=540                      # 9 分钟
+          DEADLINE=$(( $(date +%s) + 19800 ))   # 5.5 小时后收工
+          echo "chain start $(date -u +%FT%TZ)"
+          while [ "$(date +%s)" -lt "$DEADLINE" ]; do
+            CODE=$(curl -sS -m 45 -o /dev/null -w '%{http_code}' https://watchparty-jmwx.onrender.com/health || true)
+            echo "$(date -u +%H:%M:%S) UTC  health=$CODE"
+            sleep $INTERVAL
+          done
+          echo "re-arming next run..."
+          curl -sS -X POST \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            -H "User-Agent: watchparty-keepalive" \
+            "https://api.github.com/repos/KONGHENWUYING/watchparty/actions/workflows/keepalive.yml/dispatches" \
+            -d '{"ref":"main"}' \
+            -w "dispatch http %{http_code}\n"
