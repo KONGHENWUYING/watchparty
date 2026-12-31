@@ -74,6 +74,7 @@
 
     <div class="tb-right">
       <div id="avatars" class="avatars"></div>
+      <button id="btn-search" class="btn ghost sm" type="button">🔍 搜索</button>
       <button id="btn-source" class="btn ghost sm" type="button">🎬 片源</button>
       <button id="btn-control" class="btn ghost sm hidden" type="button" title="点击切换控制模式">👑 房主控制</button>
       <span id="net" class="net" title="连接状态">连接中…</span>
@@ -95,6 +96,7 @@
         </div>
         <div class="empty-btns">
           <button class="btn primary" type="button" data-open-source>📚 打开完整片库</button>
+          <button class="btn ghost" type="button" id="btn-empty-search">🔍 搜片名</button>
           <button class="btn ghost" type="button" id="btn-preset-demo">▶ 内置演示片</button>
         </div>
       </div>
@@ -192,12 +194,6 @@
 
       <div id="emby-libs" class="libs hidden"></div>
 
-      <div id="emby-search-row" class="emby-search-row hidden">
-        <input id="emby-search" type="search" placeholder="搜片名，例如：三体" autocomplete="off">
-        <button id="btn-emby-search" class="btn ghost sm" type="button">搜索</button>
-        <button id="btn-emby-back" class="btn ghost sm hidden" type="button">← 片库</button>
-      </div>
-
       <div id="emby-grid" class="emby-grid"></div>
       <div id="emby-more-wrap" class="emby-more hidden">
         <button id="btn-emby-more" class="btn ghost sm" type="button">加载更多</button>
@@ -236,6 +232,25 @@
         <b>📁 选择我电脑 / 手机里的视频</b>
         <i>文件只在你本机读取，不会上传。大家一起点开同一部片子，进度依然同步。</i>
       </label>
+    </div>
+  </div>
+</div>
+
+<!-- ================= 搜索弹窗（独立界面） ================= -->
+<div id="search-modal" class="modal hidden">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h3>🔍 搜索片名</h3>
+      <button class="icon-btn" id="btn-close-search" type="button">✕</button>
+    </div>
+    <div class="search-bar">
+      <input id="search-input" type="search" placeholder="搜片名，例如：三体 / 想见你" autocomplete="off" enterkeyhint="search">
+      <button id="btn-search-go" class="btn primary sm" type="button">搜索</button>
+    </div>
+    <div id="search-status" class="emby-status">输入片名，搜全网片库（4K专区 / 臻彩4K / 椰子4K / 免扫4K）</div>
+    <div id="search-grid" class="emby-grid"></div>
+    <div id="search-more-wrap" class="emby-more hidden">
+      <button id="btn-search-more" class="btn ghost sm" type="button">加载更多</button>
     </div>
   </div>
 </div>

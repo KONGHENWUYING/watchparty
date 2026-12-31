@@ -924,7 +924,7 @@
       if (document.fullscreenElement) document.exitFullscreen();
       else if (sc.requestFullscreen) sc.requestFullscreen();
     }
-    else if (e.key === 'Escape') closeSource();
+    else if (e.key === 'Escape') { closeSource(); closeSearch(); }
   });
 
   // 页面关闭时离开
@@ -1019,17 +1019,14 @@
     $('#emby-libs').classList.add('hidden');
     $('#emby-grid').innerHTML = '';
     $('#emby-more-wrap').classList.add('hidden');
-    $('#emby-search-row').classList.add('hidden');
-    $('#btn-emby-back').classList.add('hidden');
     try {
       const d = await embyGet('/emby/UserViews');
       const libs = (d.Items || []).filter(x => x.CollectionType !== 'playlists' && x.CollectionType !== 'boxsets');
       if (!libs.length) { embySetStatus('这台服务器没有可用的片库', true); return; }
       E.libs = libs;
       $('#emby-libs').classList.remove('hidden');
-      $('#emby-search-row').classList.remove('hidden');
       renderLibs();
-      embySetStatus('共 <b>' + libs.length + '</b> 个片库，点上面的胶囊切换，或直接搜片名');
+      embySetStatus('共 <b>' + libs.length + '</b> 个片库 · 点上面的胶囊切换（要搜片名请点右上角 🔍 搜索）');
       const want = LS.get('emby_lib', '');
       const pick = libs.find(l => l.Id === want) || libs.find(l => /1080p|手机可播/.test(l.Name)) || libs[0];
       loadLib(pick.Id);
@@ -1136,8 +1133,6 @@
     E.libId = id; E.mode = 'lib'; E.q = ''; E.seriesItem = null;
     LS.set('emby_lib', id);
     renderLibs();
-    $('#btn-emby-back').classList.add('hidden');
-    const sInp = $('#emby-search'); if (sInp) sInp.value = '';
     const lib = E.libs.find(l => l.Id === id) || {};
     embySetStatus('《' + esc(lib.Name || id) + '》读取中…');
     try {
@@ -1158,12 +1153,7 @@
     E.loading = true;
     const start = E.items.length;
     try {
-      let path;
-      if (E.mode === 'search') {
-        path = '/emby/Users/u1/Items?Recursive=true&SearchTerm=' + encodeURIComponent(E.q) + '&StartIndex=' + start + '&Limit=' + E.limit;
-      } else {
-        path = '/emby/Users/u1/Items?ParentId=' + encodeURIComponent(E.libId) + '&Recursive=true&StartIndex=' + start + '&Limit=' + E.limit;
-      }
+      const path = '/emby/Users/u1/Items?ParentId=' + encodeURIComponent(E.libId) + '&Recursive=true&StartIndex=' + start + '&Limit=' + E.limit;
       const d = await embyGet(path);
       const more = d.Items || [];
       E.items = E.items.concat(more);
@@ -1177,21 +1167,75 @@
     }
   }
 
-  async function embySearch(q) {
+  // ------------------------------------------------------------------ 搜索（独立弹窗，不再和选片源混在一起）
+  const SE = { q: '', items: [], total: 0, limit: 30, loading: false };
+
+  function openSearch() {
+    $('#search-modal').classList.remove('hidden');
+    try { embyEnsure(); } catch (e) {}
+    setTimeout(() => { const inp = $('#search-input'); if (inp && !inp.value) inp.focus(); }, 60);
+  }
+  function closeSearch() { $('#search-modal').classList.add('hidden'); }
+
+  function drawSearch() {
+    const grid = $('#search-grid');
+    const st = $('#search-status');
+    grid.innerHTML = '';
+    const all = SE.items || [];
+    const show = all.filter(it => !(it && it.Playable === false));
+    const hid = all.length - show.length;
+    st.classList.remove('err');
+    if (!all.length) {
+      st.innerHTML = '没找到「' + esc(SE.q) + '」';
+      $('#search-more-wrap').classList.add('hidden');
+      return;
+    }
+    st.innerHTML = '搜索到 <b>' + SE.total + '</b> 个结果' + (hid ? ('（已隐藏 ' + hid + ' 部不可播）') : '');
+    if (!show.length) {
+      grid.innerHTML = '<div class="chat-empty" style="grid-column:1/-1">搜到的这几部目前都不可播（死链 / 仅 MKV / 无源），换个片名或稍后再试</div>';
+    } else {
+      show.forEach(it => grid.appendChild(makeCard(it)));
+    }
+    $('#search-more-wrap').classList.toggle('hidden', all.length >= SE.total);
+  }
+
+  async function runSearch(q) {
     q = (q || '').trim();
-    if (!q) { if (E.libId) loadLib(E.libId); return; }
-    E.mode = 'search'; E.q = q;
-    $('#btn-emby-back').classList.remove('hidden');
-    embySetStatus('搜索「' + esc(q) + '」…');
+    if (!q) return;
+    if (SE.loading) return;
+    SE.loading = true; SE.q = q;
+    const st = $('#search-status');
+    st.classList.remove('err');
+    st.innerHTML = '搜索「' + esc(q) + '」…（全库搜索，可能要 10 几秒）';
+    $('#search-grid').innerHTML = '';
+    $('#search-more-wrap').classList.add('hidden');
     try {
-      const d = await embyGet('/emby/Users/u1/Items?Recursive=true&SearchTerm=' + encodeURIComponent(q) + '&Limit=' + E.limit, { ttl: 15000 });
-      E.items = d.Items || [];
-      E.total = d.TotalRecordCount != null ? d.TotalRecordCount : E.items.length;
-      renderItems(E.items, false);
-      embySetStatus(E.items.length ? '搜索到 <b>' + E.total + '</b> 个结果' : '没找到「' + esc(q) + '」', !E.items.length);
-      $('#emby-more-wrap').classList.toggle('hidden', E.items.length >= E.total);
+      const d = await embyGet('/emby/Users/u1/Items?Recursive=true&SearchTerm=' + encodeURIComponent(q) + '&Limit=' + SE.limit, { ttl: 15000 });
+      SE.items = d.Items || [];
+      SE.total = d.TotalRecordCount != null ? d.TotalRecordCount : SE.items.length;
+      drawSearch();
     } catch (e) {
-      embySetStatus('搜索失败：' + esc(e.message || e), true);
+      st.classList.add('err');
+      st.textContent = '搜索失败：' + (e.message || e);
+    } finally {
+      SE.loading = false;
+    }
+  }
+
+  async function searchMore() {
+    if (SE.loading || !SE.q) return;
+    SE.loading = true;
+    const start = SE.items.length;
+    try {
+      const d = await embyGet('/emby/Users/u1/Items?Recursive=true&SearchTerm=' + encodeURIComponent(SE.q) + '&StartIndex=' + start + '&Limit=' + SE.limit);
+      const more = d.Items || [];
+      SE.items = SE.items.concat(more);
+      SE.total = d.TotalRecordCount != null ? d.TotalRecordCount : SE.total;
+      drawSearch();
+    } catch (e) {
+      toast('加载更多失败：' + (e.message || e));
+    } finally {
+      SE.loading = false;
     }
   }
 
@@ -1201,6 +1245,8 @@
   }
 
   async function loadEpisodes(item) {
+    // 从搜索弹窗点剧集：切到片库弹窗显示剧集列表
+    if (!$('#search-modal').classList.contains('hidden')) { closeSearch(); openSource(); }
     E.mode = 'episodes'; E.seriesItem = item;
     embySetStatus('《' + esc(item.Name) + '》读取剧集中…');
     try {
@@ -1214,7 +1260,6 @@
       grid.style.display = 'block';
       grid.innerHTML = '';
       $('#emby-more-wrap').classList.add('hidden');
-      $('#btn-emby-back').classList.remove('hidden');
       if (!eps.length) { embySetStatus('这部剧暂时取不到剧集，换一部试试', true); return; }
       eps.forEach((ep, i) => {
         const b = document.createElement('button');
@@ -1246,7 +1291,10 @@
         // 上游没有可播源：当场把它标成不可播并从列表里剔除（不用等后台预检跑完），免得反复点
         try {
           (E.items || []).forEach(x => { if (x && x.Id === item.Id) x.Playable = false; });
-          if (E.mode === 'lib' || E.mode === 'search') renderItems(E.items, false);
+          if (E.mode === 'lib') renderItems(E.items, false);
+          let hit = false;
+          (SE.items || []).forEach(x => { if (x && x.Id === item.Id) { x.Playable = false; hit = true; } });
+          if (hit && !$('#search-modal').classList.contains('hidden')) drawSearch();
         } catch (e2) {}
         toast('这部拿不到可播地址（' + (d.ErrorCode || '无片源') + '），已从列表隐藏，换一部试试', 3200);
         return;
@@ -1272,6 +1320,7 @@
       }
       send({ t: 'video', video: { url: vurl, title: title.slice(0, 110), kind: vkind } });
       closeSource();
+      closeSearch();
     } catch (e) {
       toast('解析片源失败：' + (e.message || e), 3200);
     } finally {
@@ -1289,10 +1338,16 @@
   $$('.src-tab').forEach(t => t.addEventListener('click', () => switchSrcTab(t.dataset.srcTab)));
   $('#btn-emby-connect').addEventListener('click', embyConnect);
   $('#emby-base').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); embyConnect(); } });
-  $('#btn-emby-search').addEventListener('click', () => embySearch($('#emby-search').value));
-  $('#emby-search').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); embySearch($('#emby-search').value); } });
-  $('#btn-emby-back').addEventListener('click', () => { $('#emby-search').value = ''; if (E.libId) loadLib(E.libId); });
   $('#btn-emby-more').addEventListener('click', embyMore);
+  // 独立搜索弹窗
+  $('#btn-search').addEventListener('click', openSearch);
+  const btnEmptySearch = $('#btn-empty-search');
+  if (btnEmptySearch) btnEmptySearch.addEventListener('click', openSearch);
+  $('#btn-close-search').addEventListener('click', closeSearch);
+  $('#search-modal').addEventListener('click', (e) => { if (e.target.id === 'search-modal') closeSearch(); });
+  $('#btn-search-go').addEventListener('click', () => runSearch($('#search-input').value));
+  $('#search-input').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); runSearch($('#search-input').value); } });
+  $('#btn-search-more').addEventListener('click', searchMore);
 
   // ------------------------------------------------------------------ 本地模式（没有服务器时，同浏览器多标签页互联）
   const LOCAL_COLORS = ['#ff6b6b', '#ffa94d', '#ffd43b', '#69db7c', '#38d9a9', '#4dabf7', '#9775fa', '#f783ac'];

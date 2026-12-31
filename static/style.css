@@ -491,3 +491,15 @@ input{font-family:inherit}
 }
 .quick-next:hover{background:rgba(255,150,64,.22)}
 .quick-next:active{transform:scale(.95)}
+
+/* 独立搜索弹窗 */
+.search-bar{display:flex;gap:8px;margin-bottom:8px}
+.search-bar input{
+  flex:1;min-width:0;padding:12px 14px;border-radius:12px;background:#0d1019;
+  border:1px solid var(--line2);color:var(--txt);font-size:15px;outline:none;transition:.15s;
+}
+.search-bar input:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(255,77,109,.14)}
+.search-bar input::placeholder{color:#4e576b}
+#search-modal .emby-status{margin:2px 2px 10px}
+#search-grid{min-height:120px}
+#search-status b{color:#ffb25e}
