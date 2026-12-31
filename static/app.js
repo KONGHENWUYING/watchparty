@@ -25,6 +25,7 @@
     unread: 0, typing: {}, lastTypingSent: 0, typTimer: null,
     hls: null, objectUrl: null, retries: 0, retryTimer: null,
     reactThrottle: 0,
+    lastEmbyItem: null, embyRetried: false,
     // 本地模式（没有服务器时，同一浏览器的多个标签页用 BroadcastChannel 互联）
     local: false, ch: null, peers: {}, joinedAt: 0, chatLog: [], beaconTimer: null, pruneTimer: null,
   };
@@ -444,8 +445,20 @@
     $('#loader').classList.add('hidden');
     if (!S.video) return;
     const code = videoEl.error ? videoEl.error.code : 0;
-    const map = { 1: '播放被中断', 2: '网络错误（片源地址加载失败）', 3: '解码失败：格式或编码不支持（常见于 MKV / HEVC 片源）', 4: '地址失效或格式不支持' };
-    toast('片源播放失败 ✕ 地址失效 / 跨域 / 格式不支持', 3600);
+    // 片库选出来的片子失败且还没重试过 → 自动「重新解析」一次（上游签名链接经常秒级过期）
+    if (S.lastEmbyItem && !S.embyRetried) {
+      S.embyRetried = true;
+      hideVideoError();
+      toast('片源拉取失败，自动重新解析一次…（上游网盘链接时效很短）', 3000);
+      setTimeout(retryEmby, 1200);
+      return;
+    }
+    const map = {
+      1: '播放被中断',
+      2: '网络错误：片源地址拉不到（签名过期或上游在限流）→ 点「重新解析」再试',
+      3: '解码失败：编码浏览器不支持（常见 MKV/HEVC）→ 换一部 mp4 的',
+      4: '地址失效或格式不支持（上游网盘 403/签名过期）→ 点「重新解析」换新链接，或换个片源'
+    };
     hideBigPlay();
     showVideoError((map[code] || '未知错误') + (S.video && S.video.title ? '：《' + S.video.title + '》' : ''));
   });
@@ -528,8 +541,16 @@
     if (pr && pr.catch) pr.catch(() => showBigPlay('点击开始播放'));
   });
 
+  function retryEmby() {
+    if (!S.lastEmbyItem) { toast('没有可重解析的片库条目，请重新选片'); return; }
+    hideVideoError();
+    toast('正在重新解析「' + (S.video ? S.video.title : S.lastEmbyItem.Name) + '」（重新取一条新签名链接）…');
+    embyPlay(S.lastEmbyItem, '', null);
+  }
   const verrBtn = $('#verror-btn');
   if (verrBtn) verrBtn.addEventListener('click', () => { hideVideoError(); openSource(); });
+  const retryBtn = $('#verror-retry');
+  if (retryBtn) retryBtn.addEventListener('click', retryEmby);
 
   // 漂移纠正循环
   setInterval(() => {
@@ -1211,6 +1232,7 @@
       const name = item.Name || '视频';
       const title = (parentName && parentName !== name && name.indexOf(parentName) < 0) ? parentName + ' · ' + name : name;
       if ((m.Container || '').toLowerCase() === 'mkv') toast('MKV 片源浏览器可能放不了，黑屏就换一部', 3200);
+      S.lastEmbyItem = { Id: item.Id, Name: name }; S.embyRetried = false;
       send({ t: 'video', video: { url: url, title: title.slice(0, 110), kind: 'auto' } });
       closeSource();
     } catch (e) {
