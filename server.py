@@ -1,0 +1,733 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+一起看 (WatchParty) — 在线同步看电影 + 聊天
+零依赖：仅用 Python 标准库（手写 WebSocket 帧）。
+
+用法:
+    python3 server.py [--port 8800] [--host 0.0.0.0]
+
+部署到公网后把链接发给朋友即可（同一房间号）。
+"""
+import argparse
+import base64
+import hashlib
+import json
+import os
+import socket
+import struct
+import sys
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+STATIC = os.path.join(ROOT, "static")
+WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+MIME = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "application/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".ico": "image/x-icon",
+    ".mp4": "video/mp4",
+    ".webm": "video/webm",
+    ".jpg": "image/jpeg",
+    ".webmanifest": "application/manifest+json",
+}
+
+# ---------------------------------------------------------------- MediaHub / Emby 代理
+# 浏览器直接访问 MediaHub 会遇到跨域，这里由服务端代为请求（只允许 /emby/ 下的 GET）。
+EMBY_BASE = os.environ.get("MEDIAHUB_BASE", "https://mediahub-sg-9jyy.onrender.com").rstrip("/")
+_PROXY_CACHE = {}
+_PROXY_LOCK = threading.Lock()
+_PROXY_TTL = 120
+
+
+def norm_emby_base(b):
+    b = (b or "").strip().rstrip("/")
+    if not b:
+        b = EMBY_BASE
+    if not (b.startswith("http://") or b.startswith("https://")):
+        b = "https://" + b
+    return b
+
+
+def emby_proxy(base, path):
+    """返回 (status, body_bytes)。只转发 /emby/ 开头的 GET 路径。"""
+    base = norm_emby_base(base)
+    if not path.startswith("/emby/") or any(c in path for c in ("\r", "\n", " ")):
+        return 400, json.dumps({"error": "bad path"}).encode()
+    key = base + "|" + path
+    cacheable = "PlaybackInfo" not in path
+    if cacheable:
+        with _PROXY_LOCK:
+            hit = _PROXY_CACHE.get(key)
+            if hit and time.time() - hit[0] < _PROXY_TTL:
+                return 200, hit[1]
+    req = urllib.request.Request(base + path, headers={
+        "User-Agent": "WatchParty/1.0",
+        "Accept": "application/json",
+    })
+    try:
+        with urllib.request.urlopen(req, timeout=55) as r:
+            code = r.status
+            body = r.read(6 * 1024 * 1024)
+    except urllib.error.HTTPError as e:
+        try:
+            body = e.read()[:4000]
+        except Exception:
+            body = b"{}"
+        return e.code, body
+    except Exception as e:
+        return 502, json.dumps({"error": "upstream: %s" % e}).encode()
+    if code == 200 and cacheable:
+        with _PROXY_LOCK:
+            if len(_PROXY_CACHE) > 400:
+                _PROXY_CACHE.clear()
+            _PROXY_CACHE[key] = (time.time(), body)
+    return code, body
+
+
+# ---------------------------------------------------------------- 房间状态
+
+LOCK = threading.RLock()
+ROOMS = {}          # room_id -> Room dict
+MAX_CHAT = 120
+IDLE_TTL = 6 * 3600  # 空房间保留 6 小时
+
+
+def new_room(rid):
+    return {
+        "id": rid,
+        "created": time.time(),
+        "video": None,          # {"url","title","kind"}
+        "play": {"playing": False, "time": 0.0, "ts": time.time(), "rate": 1.0},
+        "host": None,           # 房主 cid
+        "control": "all",       # all | host   谁能控制播放
+        "members": {},          # cid -> Member
+        "chat": [],             # [{"id","cid","name","color","text","ts","kind"}]
+        "seq": 0,
+    }
+
+
+def get_room(rid):
+    r = ROOMS.get(rid)
+    if not r:
+        r = new_room(rid)
+        ROOMS[rid] = r
+    return r
+
+
+def expected_time(play):
+    if not play["playing"]:
+        return play["time"]
+    return play["time"] + (time.time() - play["ts"]) * play["rate"]
+
+
+def snapshot(room):
+    return {
+        "id": room["id"],
+        "video": room["video"],
+        "play": {
+            "playing": room["play"]["playing"],
+            "time": expected_time(room["play"]),
+            "rate": room["play"]["rate"],
+        },
+        "host": room["host"],
+        "control": room["control"],
+        "members": member_list(room),
+        "serverNow": time.time(),
+    }
+
+
+def member_list(room):
+    return [
+        {
+            "cid": m.cid,
+            "name": m.name,
+            "color": m.color,
+            "host": m.cid == room["host"],
+            "idle": bool(getattr(m, "idle", False)),
+            "joined": m.joined,
+        }
+        for m in room["members"].values()
+    ]
+
+
+# ---------------------------------------------------------------- WebSocket 基础
+
+class WSClosed(Exception):
+    pass
+
+
+def ws_send(conn, text):
+    data = text.encode("utf-8")
+    n = len(data)
+    head = bytearray([0x81])
+    if n < 126:
+        head.append(n)
+    elif n < 65536:
+        head.append(126)
+        head += struct.pack(">H", n)
+    else:
+        head.append(127)
+        head += struct.pack(">Q", n)
+    try:
+        conn.sendall(bytes(head) + data)
+    except OSError as e:
+        raise WSClosed(str(e))
+
+
+def ws_send_binary(conn, data):
+    n = len(data)
+    head = bytearray([0x82])
+    if n < 126:
+        head.append(n)
+    elif n < 65536:
+        head.append(126)
+        head += struct.pack(">H", n)
+    else:
+        head.append(127)
+        head += struct.pack(">Q", n)
+    try:
+        conn.sendall(bytes(head) + data)
+    except OSError as e:
+        raise WSClosed(str(e))
+
+
+class Reader:
+    """带缓冲的 socket 读取器：握手时多读到的字节（比如已到达的首个数据帧）不会丢。"""
+
+    def __init__(self, conn, pre=b""):
+        self.conn = conn
+        self.buf = pre
+
+    def read(self, n):
+        while len(self.buf) < n:
+            chunk = self.conn.recv(65536)
+            if not chunk:
+                raise WSClosed("eof")
+            self.buf += chunk
+        out, self.buf = self.buf[:n], self.buf[n:]
+        return out
+
+    def read_until(self, sep):
+        while sep not in self.buf:
+            chunk = self.conn.recv(65536)
+            if not chunk:
+                raise WSClosed("eof")
+            self.buf += chunk
+            if len(self.buf) > 65536:
+                raise WSClosed("header too large")
+        i = self.buf.index(sep)
+        out, self.buf = self.buf[:i], self.buf[i + len(sep):]
+        return out
+
+
+def ws_recv(reader):
+    """返回 (opcode, payload, fin)。客户端帧必须 masked。"""
+    b = reader.read(2)
+    fin = b[0] & 0x80
+    opcode = b[0] & 0x0F
+    masked = b[1] & 0x80
+    ln = b[1] & 0x7F
+    if ln == 126:
+        ln = struct.unpack(">H", reader.read(2))[0]
+    elif ln == 127:
+        ln = struct.unpack(">Q", reader.read(8))[0]
+    if ln > 8 * 1024 * 1024:
+        raise WSClosed("frame too large")
+    mask = reader.read(4) if masked else None
+    payload = reader.read(ln) if ln else b""
+    if mask:
+        payload = bytes(payload[i] ^ mask[i & 3] for i in range(len(payload)))
+    return opcode, payload, bool(fin)
+
+
+# ---------------------------------------------------------------- 成员 / 广播
+
+COLORS = ["#ff6b6b", "#ffa94d", "#ffd43b", "#69db7c", "#38d9a9", "#4dabf7",
+          "#9775fa", "#f783ac", "#63e6be", "#ff922b", "#a9e34b", "#74c0fc"]
+
+
+class Member:
+    def __init__(self, conn, cid, name, room):
+        self.conn = conn
+        self.cid = cid
+        self.name = name
+        self.joined = time.time()
+        self.last_seen = time.time()
+        self.idle = False
+        self.color = COLORS[abs(hash(cid)) % len(COLORS)]
+        self.room = room
+        self.alive = True
+        self.send_lock = threading.Lock()
+
+    def send(self, obj):
+        with self.send_lock:
+            ws_send(self.conn, json.dumps(obj, ensure_ascii=False))
+
+    def as_dict(self):
+        return {"cid": self.cid, "name": self.name, "color": self.color}
+
+
+def broadcast(room, obj, skip=None):
+    dead = []
+    for m in list(room["members"].values()):
+        if skip and m.cid in skip:
+            continue
+        try:
+            m.send(obj)
+        except Exception:
+            dead.append(m)
+    for m in dead:
+        drop_member(room, m)
+
+
+def drop_member(room, m):
+    if m.cid in room["members"]:
+        del room["members"][m.cid]
+    m.alive = False
+    try:
+        m.conn.close()
+    except Exception:
+        pass
+    if room["host"] == m.cid:
+        # 房主走了 → 交给最早加入的人
+        if room["members"]:
+            oldest = min(room["members"].values(), key=lambda x: x.joined)
+            room["host"] = oldest.cid
+            broadcast(room, {"t": "host", "host": room["host"]})
+        else:
+            room["host"] = None
+    broadcast(room, {"t": "members", "members": member_list(room)})
+
+
+def push_chat(room, msg):
+    room["chat"].append(msg)
+    if len(room["chat"]) > MAX_CHAT:
+        room["chat"] = room["chat"][-MAX_CHAT:]
+    broadcast(room, {"t": "chat", "msg": msg})
+
+
+# ---------------------------------------------------------------- 主处理
+
+def handle_ws(conn, addr, pre=b""):
+    member = None
+    room = None
+    reader = Reader(conn, pre)
+    try:
+        head = reader.read_until(b"\r\n\r\n").decode("latin-1")
+        lines = head.split("\r\n")
+        req = lines[0].split(" ")
+        path = req[1] if len(req) > 1 else "/"
+        headers = {}
+        for ln in lines[1:]:
+            if ":" in ln:
+                k, v = ln.split(":", 1)
+                headers[k.strip().lower()] = v.strip()
+        if headers.get("upgrade", "").lower() != "websocket":
+            conn.sendall(b"HTTP/1.1 400 Bad Request\r\n\r\n")
+            return
+        key = headers.get("sec-websocket-key", "")
+        acc = base64.b64encode(hashlib.sha1((key + WS_GUID).encode()).digest()).decode()
+        resp = (
+            "HTTP/1.1 101 Switching Protocols\r\n"
+            "Upgrade: websocket\r\n"
+            "Connection: Upgrade\r\n"
+            "Sec-WebSocket-Accept: " + acc + "\r\n\r\n"
+        )
+        conn.sendall(resp.encode())
+
+        while True:
+            opcode, payload, fin = ws_recv(reader)
+            if opcode == 0x8:      # close
+                break
+            if opcode == 0x9:      # ping
+                # pong
+                pong = bytearray([0x8A, len(payload)]) + payload
+                with (member.send_lock if member else threading.Lock()):
+                    conn.sendall(bytes(pong))
+                continue
+            if opcode == 0xA:      # pong
+                continue
+            if opcode == 0x1:      # text
+                try:
+                    msg = json.loads(payload.decode("utf-8"))
+                except Exception:
+                    continue
+                if not isinstance(msg, dict):
+                    continue
+                t = msg.get("t")
+
+                # ---- 加入
+                if t == "join":
+                    rid = str(msg.get("room") or "").strip()[:40] or "default"
+                    name = str(msg.get("name") or "").strip()[:16] or "观众"
+                    cid = str(msg.get("cid") or uuid.uuid4().hex[:12])[:24]
+                    with LOCK:
+                        room = get_room(rid)
+                        # 同名/同 cid 重连：踢掉旧连接
+                        old = room["members"].get(cid)
+                        if old:
+                            try:
+                                old.conn.close()
+                            except Exception:
+                                pass
+                        member = Member(conn, cid, name, room)
+                        room["members"][cid] = member
+                        if room["host"] is None:
+                            room["host"] = cid
+                        if not room["video"]:
+                            room["video"] = msg.get("video") if isinstance(msg.get("video"), dict) else None
+                        member.send({
+                            "t": "welcome",
+                            "you": member.as_dict(),
+                            "room": snapshot(room),
+                            "chat": room["chat"][-80:],
+                        })
+                        broadcast(room, {"t": "members", "members": member_list(room)})
+                        sysmsg = {
+                            "id": uuid.uuid4().hex[:10], "cid": "system", "name": "系统",
+                            "color": "#8b93a7", "kind": "system",
+                            "text": f"{name} 加入了房间", "ts": time.time(),
+                        }
+                        push_chat(room, sysmsg)
+                    continue
+
+                if member is None or room is None:
+                    continue
+                member.last_seen = time.time()
+
+                # ---- 聊天
+                if t == "chat":
+                    text = str(msg.get("text") or "").strip()[:600]
+                    if not text:
+                        continue
+                    cmsg = {
+                        "id": uuid.uuid4().hex[:10], "cid": member.cid,
+                        "name": member.name, "color": member.color, "kind": "chat",
+                        "text": text, "ts": time.time(),
+                    }
+                    with LOCK:
+                        member.last_seen = time.time()
+                        push_chat(room, cmsg)
+                    continue
+
+                # ---- 表情弹幕
+                if t == "reaction":
+                    emoji = str(msg.get("emoji") or "❤️")[:8]
+                    with LOCK:
+                        broadcast(room, {
+                            "t": "reaction", "emoji": emoji,
+                            "name": member.name, "x": float(msg.get("x") or 50),
+                            "ts": time.time(),
+                        })
+                    continue
+
+                # ---- 片源切换
+                if t == "video":
+                    if room["control"] == "host" and room["host"] != member.cid:
+                        member.send({"t": "toast", "text": "只有房主能切换片源"})
+                        continue
+                    v = msg.get("video") or {}
+                    url = str(v.get("url") or "").strip()[:2000]
+                    if not url:
+                        continue
+                    video = {"url": url, "title": str(v.get("title") or "")[:120],
+                             "kind": str(v.get("kind") or "auto")[:10]}
+                    with LOCK:
+                        room["video"] = video
+                        room["play"] = {"playing": False, "time": 0.0,
+                                        "ts": time.time(), "rate": 1.0}
+                        broadcast(room, {"t": "video", "video": video, "by": member.name})
+                        push_chat(room, {
+                            "id": uuid.uuid4().hex[:10], "cid": "system", "name": "系统",
+                            "color": "#8b93a7", "kind": "system",
+                            "text": f"{member.name} 换片了：{video['title'] or video['url'][:60]}",
+                            "ts": time.time(),
+                        })
+                    continue
+
+                # ---- 播放控制（播放/暂停/跳转/倍速）
+                if t == "ctl":
+                    if room["control"] == "host" and room["host"] != member.cid:
+                        member.send({"t": "toast", "text": "当前是「房主控制」模式"})
+                        continue
+                    action = str(msg.get("action") or "")
+                    if action not in ("play", "pause", "seek", "rate", "sync"):
+                        continue
+                    now = time.time()
+                    with LOCK:
+                        p = room["play"]
+                        if action == "play":
+                            p["playing"] = True
+                            p["time"] = max(0.0, float(msg.get("time") or 0))
+                            p["ts"] = now
+                            p["rate"] = float(msg.get("rate") or p["rate"] or 1.0)
+                        elif action == "pause":
+                            p["time"] = max(0.0, float(msg.get("time") or expected_time(p)))
+                            p["playing"] = False
+                            p["ts"] = now
+                        elif action == "seek":
+                            p["time"] = max(0.0, float(msg.get("time") or 0))
+                            p["ts"] = now
+                        elif action == "rate":
+                            r = float(msg.get("rate") or 1.0)
+                            p["time"] = expected_time(p)
+                            p["ts"] = now
+                            p["rate"] = r
+                        elif action == "sync":
+                            pass
+                        payload = {
+                            "t": "ctl", "action": action, "by": member.name, "byCid": member.cid,
+                            "playing": p["playing"], "time": expected_time(p),
+                            "rate": p["rate"], "ts": now,
+                        }
+                        broadcast(room, payload)
+                    continue
+
+                # ---- 房主设置
+                if t == "room":
+                    if room["host"] != member.cid:
+                        continue
+                    ctl = msg.get("control")
+                    if ctl in ("all", "host"):
+                        room["control"] = ctl
+                        broadcast(room, {"t": "room", "control": ctl})
+                    continue
+
+                # ---- 改名 / 状态
+                if t == "name":
+                    nm = str(msg.get("name") or "").strip()[:16]
+                    if nm:
+                        with LOCK:
+                            member.name = nm
+                            broadcast(room, {"t": "members", "members": member_list(room)})
+                    continue
+
+                if t == "typing":
+                    with LOCK:
+                        broadcast(room, {"t": "typing", "cid": member.cid, "name": member.name,
+                                         "on": bool(msg.get("on"))}, skip={member.cid})
+                    continue
+
+                if t == "ping":
+                    member.send({"t": "pong", "c": msg.get("c"), "serverNow": time.time()})
+                    continue
+    except WSClosed:
+        pass
+    except Exception as e:
+        if os.environ.get("WP_DEBUG"):
+            import traceback
+            traceback.print_exc()
+        pass
+    finally:
+        if member is not None and room is not None:
+            with LOCK:
+                if room["members"].get(member.cid) is member:
+                    drop_member(room, member)
+                    push_chat(room, {
+                        "id": uuid.uuid4().hex[:10], "cid": "system", "name": "系统",
+                        "color": "#8b93a7", "kind": "system",
+                        "text": f"{member.name} 离开了房间", "ts": time.time(),
+                    })
+
+
+# ---------------------------------------------------------------- HTTP
+
+def http_serve(conn, path):
+    qs = ""
+    if "?" in path:
+        path, qs = path.split("?", 1)
+    if path == "/":
+        path = "/index.html"
+    if path == "/room" or path.startswith("/room/"):
+        path = "/index.html"
+    if path == "/api/emby-config":
+        body = json.dumps({"base": EMBY_BASE}).encode()
+        send_http(conn, 200, "application/json; charset=utf-8", body)
+        return
+    if path == "/api/emby":
+        q = urllib.parse.parse_qs(qs)
+        base = (q.get("base") or [""])[0]
+        epath = (q.get("path") or [""])[0]
+        code, body = emby_proxy(base, epath)
+        send_http(conn, code, "application/json; charset=utf-8", body)
+        return
+    if path == "/health":
+        body = json.dumps({"ok": True, "rooms": len(ROOMS),
+                           "members": sum(len(r["members"]) for r in ROOMS.values())}).encode()
+        send_http(conn, 200, "application/json", body)
+        return
+    rel = os.path.normpath(path.lstrip("/"))
+    if rel.startswith(".."):
+        send_http(conn, 403, "text/plain", b"forbidden")
+        return
+    fp = os.path.join(STATIC, rel)
+    if not os.path.isfile(fp):
+        send_http(conn, 404, "text/plain; charset=utf-8", "404 找不到".encode())
+        return
+    ext = os.path.splitext(fp)[1].lower()
+    ctype = MIME.get(ext, "application/octet-stream")
+    size = os.path.getsize(fp)
+    # Range 支持（视频拖动）
+    rng = None
+    try:
+        with open(fp, "rb") as f:
+            head = f.read(1)
+    except Exception:
+        head = b""
+    if ext in (".mp4", ".webm"):
+        # 简化：只处理首字节；完整 Range 在 handle_http 里做
+        pass
+    with open(fp, "rb") as f:
+        body = f.read()
+    send_http(conn, 200, ctype, body)
+
+
+def send_http(conn, status, ctype, body, extra=None):
+    reason = {200: "OK", 206: "Partial Content", 404: "Not Found", 403: "Forbidden",
+              400: "Bad Request", 502: "Bad Gateway", 500: "Internal Server Error"}.get(status, "OK")
+    hdrs = [
+        f"HTTP/1.1 {status} {reason}",
+        f"Content-Type: {ctype}",
+        f"Content-Length: {len(body)}",
+        "Cache-Control: no-cache" if ctype.startswith("text/html") or "javascript" in ctype or "css" in ctype
+        else "Cache-Control: public, max-age=3600",
+        "Accept-Ranges: bytes",
+        "Connection: close",
+    ]
+    if extra:
+        hdrs += extra
+    conn.sendall(("\r\n".join(hdrs) + "\r\n\r\n").encode("latin-1") + body)
+
+
+def handle_conn(conn, addr):
+    try:
+        conn.settimeout(30)
+        data = b""
+        while b"\r\n\r\n" not in data:
+            chunk = conn.recv(4096)
+            if not chunk:
+                return
+            data += chunk
+            if len(data) > 65536:
+                return
+        head = data.split(b"\r\n\r\n")[0].decode("latin-1")
+        lines = head.split("\r\n")
+        req = lines[0].split(" ")
+        if len(req) < 2:
+            return
+        method, path = req[0], req[1]
+        headers = {}
+        for ln in lines[1:]:
+            if ":" in ln:
+                k, v = ln.split(":", 1)
+                headers[k.strip().lower()] = v.strip()
+        if headers.get("upgrade", "").lower() == "websocket":
+            conn.settimeout(None)
+            handle_ws(conn, addr, data)
+            return
+        conn.settimeout(15)
+        # 视频 Range
+        clean = path.split("?")[0]
+        fp = os.path.join(STATIC, os.path.normpath(clean.lstrip("/")))
+        if clean.lower().endswith((".mp4", ".webm", ".mkv")) and os.path.isfile(fp):
+            serve_range(conn, fp, headers)
+            return
+        http_serve(conn, path)
+    except Exception:
+        pass
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+
+
+def serve_range(conn, fp, headers):
+    size = os.path.getsize(fp)
+    ext = os.path.splitext(fp)[1].lower()
+    ctype = MIME.get(ext, "application/octet-stream")
+    rng = headers.get("range")
+    if rng and rng.startswith("bytes="):
+        spec = rng[6:].split(",")[0]
+        a, _, b = spec.partition("-")
+        try:
+            start = int(a) if a else 0
+            end = int(b) if b else size - 1
+        except ValueError:
+            start, end = 0, size - 1
+        if not a and b:
+            start = max(0, size - int(b))
+            end = size - 1
+        end = min(end, size - 1)
+        if start > end or start >= size:
+            send_http(conn, 416 if False else 200, ctype, b"")
+            return
+        length = end - start + 1
+        hdrs = (
+            "HTTP/1.1 206 Partial Content\r\n"
+            f"Content-Type: {ctype}\r\n"
+            f"Content-Range: bytes {start}-{end}/{size}\r\n"
+            f"Content-Length: {length}\r\n"
+            "Accept-Ranges: bytes\r\n"
+            "Cache-Control: public, max-age=3600\r\n"
+            "Connection: close\r\n\r\n"
+        ).encode("latin-1")
+        conn.sendall(hdrs)
+        with open(fp, "rb") as f:
+            f.seek(start)
+            left = length
+            while left > 0:
+                chunk = f.read(min(65536, left))
+                if not chunk:
+                    break
+                conn.sendall(chunk)
+                left -= len(chunk)
+    else:
+        with open(fp, "rb") as f:
+            body = f.read()
+        send_http(conn, 200, ctype, body)
+
+
+def sweeper():
+    while True:
+        time.sleep(600)
+        now = time.time()
+        with LOCK:
+            for rid in list(ROOMS.keys()):
+                r = ROOMS[rid]
+                if not r["members"] and now - r["created"] > IDLE_TTL:
+                    ROOMS.pop(rid, None)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8800")))
+    ap.add_argument("--host", default="0.0.0.0")
+    a = ap.parse_args()
+    threading.Thread(target=sweeper, daemon=True).start()
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind((a.host, a.port))
+    srv.listen(128)
+    print(f"一起看 WatchParty 已启动: http://{a.host}:{a.port}/  (Ctrl+C 退出)", flush=True)
+    while True:
+        try:
+            conn, addr = srv.accept()
+        except Exception:
+            continue
+        threading.Thread(target=handle_conn, args=(conn, addr), daemon=True).start()
+
+
+if __name__ == "__main__":
+    main()

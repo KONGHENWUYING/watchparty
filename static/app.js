@@ -1,0 +1,1305 @@
+(function () {
+  'use strict';
+
+  const $ = (s, r) => (r || document).querySelector(s);
+  const $$ = (s, r) => Array.from((r || document).querySelectorAll(s));
+  const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+  const LS = {
+    get(k, d) { try { const v = localStorage.getItem('wp_' + k); return v === null ? d : v; } catch (e) { return d; } },
+    set(k, v) { try { localStorage.setItem('wp_' + k, v); } catch (e) {} },
+  };
+  // 每个标签页各自一个 cid（同一浏览器开多个标签 = 多个观众）
+  const SS = {
+    get(k, d) { try { const v = sessionStorage.getItem('wp_' + k); return v === null ? d : v; } catch (e) { return d; } },
+    set(k, v) { try { sessionStorage.setItem('wp_' + k, v); } catch (e) {} },
+  };
+
+  // ------------------------------------------------------------------ 状态
+  const S = {
+    ws: null, room: null, me: null, members: [], host: null, control: 'all',
+    video: null,
+    play: { playing: false, time: 0, rate: 1, ts: 0 },
+    offset: 0, connected: false, joined: false, left: false,
+    suppress: 0, microUntil: 0, pendingSeek: null, loaded: false,
+    unread: 0, typing: {}, lastTypingSent: 0, typTimer: null,
+    hls: null, objectUrl: null, retries: 0, retryTimer: null,
+    reactThrottle: 0,
+    // 本地模式（没有服务器时，同一浏览器的多个标签页用 BroadcastChannel 互联）
+    local: false, ch: null, peers: {}, joinedAt: 0, chatLog: [], beaconTimer: null, pruneTimer: null,
+  };
+
+  const PREVIEW = /\.minis\.localhost$/.test(location.hostname);
+
+  const EMOJIS = ['😀','😂','🤣','😊','😍','😘','🤩','😎','🤔','😅','😭','😱','🥹','😡','🤯','🥳','😴','🤗','🙄','😏',
+    '❤️','💔','🔥','✨','🎉','👍','👎','👏','🙏','💪','🍿','🍺','🎬','😋','🤤','👀','💀','🤡','🐶','🐱',
+    '🌹','🍀','⚡','🌈','💯','🎊','🎁','😇','😜','🫠'];
+
+  const ROOM_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  function randRoom(n) {
+    let s = '';
+    for (let i = 0; i < (n || 4); i++) s += ROOM_CHARS[Math.floor(Math.random() * ROOM_CHARS.length)];
+    return s;
+  }
+  function randCid() {
+    const a = new Uint8Array(8);
+    (crypto.getRandomValues ? crypto.getRandomValues(a) : a.forEach((_, i) => a[i] = Math.floor(Math.random() * 256)));
+    return Array.from(a, b => b.toString(16).padStart(2, '0')).join('');
+  }
+  const serverNow = () => Date.now() / 1000 + S.offset;
+  const clip = (s, n) => { s = String(s); return s.length > n ? s.slice(0, n - 1) + '…' : s; };
+  const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+  function toast(text, ms) {
+    const t = $('#toast');
+    t.textContent = text;
+    t.classList.add('show');
+    clearTimeout(t._tm);
+    t._tm = setTimeout(() => t.classList.remove('show'), ms || 2400);
+  }
+
+  // ------------------------------------------------------------------ 首页
+  const inName = $('#in-name'), inRoom = $('#in-room');
+  let cid = SS.get('cid', '');
+  if (!cid) { cid = randCid(); SS.set('cid', cid); }
+
+  (function initLanding() {
+    const qp = new URLSearchParams(location.search);
+    let room = qp.get('room') || '';
+    if (!room) {
+      const m = location.pathname.match(/^\/room\/([^\/]+)/);
+      if (m) room = decodeURIComponent(m[1]);
+    }
+    inName.value = LS.get('name', '');
+    inRoom.value = (room || LS.get('room', '') || randRoom(4)).toUpperCase();
+
+    const autoEnter = !!room && !!inName.value.trim();
+    if (!room) qp.set('room', inRoom.value);
+    if (autoEnter) setTimeout(enterRoom, 60);
+  })();
+
+  $('#btn-dice').addEventListener('click', () => { inRoom.value = randRoom(4); });
+  $('#btn-enter').addEventListener('click', enterRoom);
+  [inName, inRoom].forEach(el => el.addEventListener('keydown', e => { if (e.key === 'Enter') enterRoom(); }));
+
+  function enterRoom() {
+    let room = (inRoom.value || '').trim().toUpperCase().replace(/[^A-Z0-9_\-]/g, '');
+    if (!room) { room = randRoom(4); inRoom.value = room; }
+    const name = (inName.value || '').trim() || ('观众' + Math.floor(Math.random() * 900 + 100));
+    LS.set('name', name); LS.set('room', room);
+    S.room = room; S.left = false; S.joined = false;
+    if (!PREVIEW && /^https?:$/.test(location.protocol)) { try { history.replaceState(null, '', '/?room=' + encodeURIComponent(room)); } catch (e) {} }
+    $('#landing').classList.add('hidden');
+    $('#room').classList.remove('hidden');
+    $('#tb-room-text').textContent = room;
+    document.title = room + ' · 一起看';
+    connect();
+  }
+
+  $('#btn-home').addEventListener('click', () => {
+    S.left = true;
+    stopLocal();
+    if (S.ws) { try { S.ws.close(); } catch (e) {} }
+    clearTimeout(S.retryTimer);
+    $('#room').classList.add('hidden');
+    $('#landing').classList.remove('hidden');
+    if (!PREVIEW && /^https?:$/.test(location.protocol)) { try { history.replaceState(null, '', '/'); } catch (e) {} }
+    inRoom.value = randRoom(4);
+    document.title = '一起看 · 在线同步观影';
+    $('#chatlist').innerHTML = '';
+    resetVideoUI();
+  });
+
+  // ------------------------------------------------------------------ WebSocket
+  function connect() {
+    if (!/^https?:$/.test(location.protocol)) { startLocal(); return; }
+    // Minis 内置预览（https://xxx.minis.localhost）没有后端，直接进本地多标签模式
+    if (PREVIEW) { startLocal(); return; }
+    const url = (location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws';
+    let ws;
+    try { ws = new WebSocket(url); } catch (e) { scheduleReconnect(); return; }
+    S.ws = ws;
+    setNet('连接中…', '');
+
+    ws.onopen = () => {
+      S.retries = 0;
+      send({ t: 'join', room: S.room, name: LS.get('name', '观众'), cid });
+      startPing();
+    };
+    ws.onmessage = (ev) => {
+      let m; try { m = JSON.parse(ev.data); } catch (e) { return; }
+      handle(m);
+    };
+    ws.onclose = () => {
+      if (S.ws !== ws) return;
+      S.connected = false;
+      S.joined = false;
+      stopPing();
+      if (!S.left) {
+        if (!S.joined && S.retries >= 2) { startLocal(true); return; }
+        setNet('重连中…', 'bad');
+        scheduleReconnect();
+      }
+    };
+    ws.onerror = () => {};
+  }
+
+  function scheduleReconnect() {
+    clearTimeout(S.retryTimer);
+    S.retries++;
+    const wait = Math.min(5000, 600 + S.retries * 900);
+    S.retryTimer = setTimeout(() => { if (!S.left && S.room) connect(); }, wait);
+  }
+
+  function send(obj) {
+    if (S.local) { localSend(obj); return true; }
+    if (S.ws && S.ws.readyState === 1) { try { S.ws.send(JSON.stringify(obj)); return true; } catch (e) {} }
+    return false;
+  }
+
+  function setNet(text, cls) {
+    const el = $('#net');
+    el.textContent = text;
+    el.className = 'net ' + (cls || '');
+  }
+
+  let pingTimer = null;
+  function startPing() {
+    stopPing();
+    pingTimer = setInterval(() => {
+      // 同时作为心跳与对时
+      send({ t: 'ping', c: Date.now() });
+    }, 12000);
+    send({ t: 'ping', c: Date.now() });
+  }
+  function stopPing() { if (pingTimer) { clearInterval(pingTimer); pingTimer = null; } }
+
+  // ------------------------------------------------------------------ 消息处理
+  function handle(m) {
+    switch (m.t) {
+      case 'welcome': onWelcome(m); break;
+      case 'members': onMembers(m.members); break;
+      case 'chat': onChat(m.msg); break;
+      case 'video': onVideoMsg(m); break;
+      case 'ctl': onCtl(m); break;
+      case 'reaction': spawnEmoji(m.emoji, m.x, m.name); break;
+      case 'toast': toast(m.text); break;
+      case 'typing': onTyping(m); break;
+      case 'room': S.control = m.control; renderControl(); break;
+      case 'host': S.host = m.host; onMembers(S.members); break;
+      case 'pong': {
+        const now = Date.now();
+        const rtt = (now - (m.c || now)) / 1000;
+        if (rtt >= 0 && rtt < 0.8) {
+          const est = m.serverNow - (now / 1000 - rtt / 2);
+          S.offset = S.offset ? S.offset * 0.7 + est * 0.3 : est;
+        }
+        break;
+      }
+    }
+  }
+
+  function onWelcome(m) {
+    S.connected = true; S.joined = true; S.retries = 0;
+    S.offset = m.room.serverNow - Date.now() / 1000;
+    S.me = m.you; S.room = m.room.id;
+    S.host = m.room.host; S.control = m.room.control;
+    setNet('已连接', 'ok');
+
+    // 聊天记录
+    $('#chatlist').innerHTML = '';
+    if (!m.chat || !m.chat.length) {
+      addChatDom({ cid: 'system', kind: 'system', text: '房间已建好，把链接发给朋友一起看 🍿', ts: Date.now() / 1000 });
+    } else {
+      m.chat.forEach(c => addChatDom(c, true));
+      scrollChat(true);
+    }
+
+    onMembers(m.room.members);
+    renderControl();
+
+    // 恢复播放状态
+    const p = m.room.play || {};
+    if (p.playing !== undefined) {
+      S.play = { playing: !!p.playing, time: +p.time || 0, rate: +p.rate || 1, ts: m.room.serverNow };
+    }
+    const v = m.room.video;
+    if (v && v.url && (!S.video || S.video.url !== v.url)) {
+      onVideoMsg({ video: v, by: '', silent: true });
+    } else if (S.video) {
+      applyPlay(true);
+    }
+    updateEmptyState();
+  }
+
+  function onMembers(list) {
+    S.members = list || [];
+    const meInList = S.members.find(x => x.cid === cid);
+    if (meInList) { S.me = { cid: meInList.cid, name: meInList.name, color: meInList.color }; }
+    S.host = (S.members.find(x => x.host) || {}).cid || null;
+    renderAvatars();
+    renderMembers();
+    renderControl();
+  }
+
+  function onCtl(m) {
+    const prev = S.play;
+    S.play = { playing: !!m.playing, time: +m.time || 0, rate: +m.rate || 1, ts: +m.ts || serverNow() };
+    if (m.byCid === cid) { syncNow(false); return; }  // 自己的回声，只做轻微校正
+    const who = m.by || '有人';
+    if (m.action === 'play') flashHud(who + ' 点了播放');
+    else if (m.action === 'pause') flashHud(who + ' 暂停了');
+    else if (m.action === 'seek') flashHud(who + ' 拖到了 ' + fmtTime(m.time));
+    else if (m.action === 'rate') flashHud(who + ' 调成 ' + m.rate + 'x');
+    syncNow(true);
+  }
+
+  function sendCtl(action) {
+    const v = $('#video');
+    let time = v.currentTime, rate = S.play.rate;
+    if (action === 'play') rate = S.play.rate || 1;
+    if (action === 'rate') rate = v.playbackRate;
+    S.play = {
+      playing: action === 'play' ? true : (action === 'pause' ? false : S.play.playing),
+      time, rate, ts: serverNow(),
+    };
+    send({ t: 'ctl', action, time, rate });
+  }
+
+  // ------------------------------------------------------------------ 片源
+  function resetVideoUI() {
+    const v = $('#video');
+    try { v.pause(); } catch (e) {}
+    if (S.hls) { try { S.hls.destroy(); } catch (e) {} S.hls = null; }
+    if (S.objectUrl) { try { URL.revokeObjectURL(S.objectUrl); } catch (e) {} S.objectUrl = null; }
+    v.removeAttribute('src'); v.load();
+    v.classList.remove('has-src');
+    S.video = null; S.loaded = false; S.pendingSeek = null;
+    $('#bigplay').classList.add('hidden');
+    $('#loader').classList.add('hidden');
+    $('#video-title').classList.remove('show');
+    const lp = $('#local-prompt'); if (lp) lp.remove();
+    updateEmptyState();
+  }
+
+  function updateEmptyState() {
+    const has = !!(S.video && (S.video.kind !== 'local' || $('#video').classList.contains('has-src')));
+    $('#empty').classList.toggle('hidden', has);
+    $('#video').classList.toggle('has-src', has && $('#video').getAttribute('src') || !!S.hls || !!S.objectUrl);
+  }
+
+  function setVideo(video, opts) {
+    opts = opts || {};
+    const v = $('#video');
+    if (S.video && S.video.url === video.url) { applyPlay(true); return; }
+    // 清理
+    if (S.hls) { try { S.hls.destroy(); } catch (e) {} S.hls = null; }
+    if (S.objectUrl) { try { URL.revokeObjectURL(S.objectUrl); } catch (e) {} S.objectUrl = null; }
+    const lp = $('#local-prompt'); if (lp) lp.remove();
+    S.video = video; S.loaded = false; S.pendingSeek = null;
+
+    $('#empty').classList.add('hidden');
+    $('#loader').classList.remove('hidden');
+    $('#bigplay').classList.add('hidden');
+    $('#video-title').textContent = '🎬 ' + (video.title || '正在播放');
+    $('#video-title').classList.add('show');
+    clearTimeout(S._titleTm);
+    S._titleTm = setTimeout(() => $('#video-title').classList.remove('show'), 4200);
+
+    if (video.kind === 'local' || /^local:/.test(video.url || '')) {
+      // 对方用本地文件：提示我也挑同一部
+      showLocalPrompt(video.title || '本地视频');
+      $('#loader').classList.add('hidden');
+      return;
+    }
+
+    const url = video.url;
+    if (/\.m3u8(\?|$)/i.test(url) || /\.m3u8/i.test(url)) {
+      loadHls(url);
+    } else {
+      v.src = url;
+    }
+    v.classList.add('has-src');
+    try { v.load(); } catch (e) {}
+  }
+
+  function showLocalPrompt(title) {
+    let lp = $('#local-prompt');
+    if (!lp) {
+      lp = document.createElement('div');
+      lp.id = 'local-prompt';
+      lp.className = 'empty';
+      lp.innerHTML =
+        '<div class="empty-ic">📁</div>' +
+        '<h3>对方正在看本地文件</h3>' +
+        '<p>《' + esc(title) + '》<br>在你设备上也选同一部片子，就能一起同步看。</p>' +
+        '<div class="empty-btns"><label class="btn primary" style="cursor:pointer">选择我的本地文件<input type="file" accept="video/*" id="local-file-join" style="display:none"></label></div>' +
+        '<p class="hint">文件不会上传，只在本机播放；进度、暂停仍然全员同步。</p>';
+      $('#screen').appendChild(lp);
+      lp.querySelector('#local-file-join').addEventListener('change', (e) => {
+        const f = e.target.files && e.target.files[0];
+        if (!f) return;
+        loadLocalFile(f, false);
+        lp.remove();
+      });
+    }
+    lp.classList.remove('hidden');
+    updateEmptyState();
+    $('#empty').classList.add('hidden');
+  }
+
+  function loadLocalFile(file, announce) {
+    const v = $('#video');
+    if (S.hls) { try { S.hls.destroy(); } catch (e) {} S.hls = null; }
+    if (S.objectUrl) { try { URL.revokeObjectURL(S.objectUrl); } catch (e) {} }
+    S.objectUrl = URL.createObjectURL(file);
+    const lp = $('#local-prompt'); if (lp) lp.remove();
+    S.loaded = false;
+    v.src = S.objectUrl;
+    v.classList.add('has-src');
+    $('#empty').classList.add('hidden');
+    $('#loader').classList.remove('hidden');
+    $('#video-title').textContent = '📁 ' + file.name;
+    $('#video-title').classList.add('show');
+    try { v.load(); } catch (e) {}
+    if (announce) {
+      const video = { url: 'local:' + encodeURIComponent(file.name), title: file.name, kind: 'local' };
+      S.video = video;
+      send({ t: 'video', video });
+    }
+  }
+
+  function loadHls(url) {
+    const v = $('#video');
+    if (v.canPlayType('application/vnd.apple.mpegurl')) {
+      v.src = url;
+      return;
+    }
+    const start = () => {
+      if (!window.Hls || !window.Hls.isSupported()) {
+        v.src = url;
+        $('#loader').classList.add('hidden');
+        toast('这个浏览器不支持 HLS(m3u8) 直播，换 Chrome 或 Safari 试试');
+        return;
+      }
+      const hls = new window.Hls({ maxBufferLength: 30, liveDurationInfinity: true, enableWorker: true });
+      S.hls = hls;
+      hls.loadSource(url);
+      hls.attachMedia(v);
+      hls.on(window.Hls.Events.ERROR, (e, data) => {
+        if (data && data.fatal) {
+          $('#loader').classList.add('hidden');
+          if (data.type === 'networkError') { setTimeout(() => { try { hls.startLoad(); } catch (_) {} }, 1500); }
+          else { toast('HLS 播放失败：' + (data.details || '未知')); }
+        }
+      });
+    };
+    if (window.Hls) return start();
+    const s = document.createElement('script');
+    s.src = 'https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js';
+    s.onload = start;
+    s.onerror = () => { v.src = url; $('#loader').classList.add('hidden'); };
+    document.head.appendChild(s);
+  }
+
+  function onVideoMsg(m) {
+    const v = m.video;
+    if (!v || !v.url) return;
+    setVideo(v, { silent: m.silent });
+    if (!m.silent && m.by) toast('🎬 ' + m.by + ' 换了片源：' + (v.title || '…'), 2600);
+    // 重置播放状态为暂停在 0
+    if (!m.silent) S.play = { playing: false, time: 0, rate: 1, ts: serverNow() };
+    updateEmptyState();
+  }
+
+  // ------------------------------------------------------------------ 播放同步
+  const videoEl = $('#video');
+
+  videoEl.addEventListener('loadedmetadata', () => {
+    S.loaded = true;
+    $('#loader').classList.add('hidden');
+    syncNow(true);
+  });
+  videoEl.addEventListener('canplay', () => { $('#loader').classList.add('hidden'); });
+  videoEl.addEventListener('waiting', () => { if (S.play.playing) $('#loader').classList.remove('hidden'); });
+  videoEl.addEventListener('playing', () => { $('#loader').classList.add('hidden'); $('#bigplay').classList.add('hidden'); });
+  videoEl.addEventListener('error', () => {
+    $('#loader').classList.add('hidden');
+    if (!S.video) return;
+    toast('片源播放失败 ✕ 地址失效 / 跨域 / 格式不支持', 3600);
+    $('#bigplay').classList.add('hidden');
+  });
+
+  videoEl.addEventListener('play', () => { if (Date.now() < S.suppress) return; sendCtl('play'); });
+  videoEl.addEventListener('pause', () => {
+    if (Date.now() < S.suppress || videoEl.ended) return;
+    sendCtl('pause');
+  });
+  videoEl.addEventListener('seeked', () => {
+    if (Date.now() < S.suppress || !S.video) return;
+    S.play.time = videoEl.currentTime; S.play.ts = serverNow();
+    send({ t: 'ctl', action: 'seek', time: videoEl.currentTime, rate: S.play.rate });
+  });
+  videoEl.addEventListener('ratechange', () => {
+    if (Date.now() < S.suppress || Date.now() < S.microUntil) return;
+    const r = Math.round(videoEl.playbackRate * 100) / 100;
+    if (Math.abs(r - S.play.rate) < 0.01) return;
+    sendCtl('rate');
+  });
+
+  function expectedTime() {
+    const p = S.play;
+    return p.playing ? p.time + (serverNow() - p.ts) * p.rate : p.time;
+  }
+
+  function syncNow(force) {
+    if (!S.video) return;
+    const v = videoEl;
+    if (!v.getAttribute('src') && !S.hls) return;
+    const exp = expectedTime();
+    S.suppress = Date.now() + 900;
+    if (v.readyState < 1) { S.pendingSeek = exp; return; }
+    if (force || Math.abs(v.currentTime - exp) > 1.2) {
+      try { v.currentTime = Math.max(0, exp); } catch (e) {}
+    }
+    if (S.play.playing) {
+      try { v.playbackRate = clamp(S.play.rate || 1, 0.25, 4); } catch (e) {}
+      const pr = v.play();
+      if (pr && pr.catch) {
+        pr.catch(() => {
+          // 自动播放被浏览器拦截 → 显示“点击开始播放”
+          if (S.play.playing) $('#bigplay').classList.remove('hidden');
+        });
+      }
+    } else {
+      try { v.pause(); } catch (e) {}
+      $('#bigplay').classList.add('hidden');
+    }
+    let _d = null;
+    try { if (v.readyState >= 2) _d = v.currentTime - exp; } catch (e) {}
+    updateHud(_d);
+  }
+
+  $('#bigplay').addEventListener('click', () => {
+    $('#bigplay').classList.add('hidden');
+    S.suppress = Date.now() + 900;
+    const exp = expectedTime();
+    if (Math.abs(videoEl.currentTime - exp) > 1.2) { try { videoEl.currentTime = exp; } catch (e) {} }
+    const pr = videoEl.play();
+    if (pr && pr.catch) pr.catch(() => { $('#bigplay').classList.remove('hidden'); });
+  });
+
+  // 漂移纠正循环
+  setInterval(() => {
+    if (!S.joined || !S.video) { updateHud(null); return; }
+    const v = videoEl;
+    if (!v.getAttribute('src') && !S.hls) { updateHud(null); return; }
+    if (!S.play.playing || v.paused || v.seeking || v.readyState < 2) { updateHud(null); return; }
+    const exp = expectedTime();
+    const diff = v.currentTime - exp;
+    S.microUntil = Date.now() + 2500;
+    if (Math.abs(diff) > 1.6) {
+      try { v.currentTime = exp; } catch (e) {}
+      flashHud('已对齐进度');
+    } else if (Math.abs(diff) > 0.30) {
+      const target = clamp((S.play.rate || 1) * (1 - clamp(diff * 0.25, -0.10, 0.10)), 0.4, 2.5);
+      try { v.playbackRate = target; } catch (e) {}
+    } else if (Math.abs(v.playbackRate - (S.play.rate || 1)) > 0.01) {
+      try { v.playbackRate = S.play.rate || 1; } catch (e) {}
+    }
+    updateHud(diff);
+  }, 1000);
+
+  let hudFlashUntil = 0;
+  function updateHud(diff) {
+    const hud = $('#hud');
+    const note = $('#sync-note');
+    if (Date.now() < hudFlashUntil) return;
+    if (!S.video) {
+      hud.classList.add('hidden');
+      note.textContent = S.members.length ? (S.members.length + ' 人在房间 · 等待选片') : '等待加入…';
+      return;
+    }
+    hud.classList.remove('hidden', 'good', 'warn');
+    if (!S.play.playing) {
+      hud.textContent = '⏸ 已暂停';
+      note.textContent = '已暂停 · ' + S.members.length + ' 人在房间';
+    } else if (diff === null) {
+      hud.textContent = '⏳ 缓冲中…';
+      note.textContent = '播放中 · ' + S.members.length + ' 人在房间';
+    } else {
+      hud.classList.add(Math.abs(diff) < 0.3 ? 'good' : 'warn');
+      hud.textContent = '● 同步中 · 偏差 ' + Math.abs(diff).toFixed(2) + 's';
+      note.textContent = '同步中 · ' + S.members.length + ' 人在房间';
+    }
+  }
+
+  function flashHud(text) {
+    const hud = $('#hud');
+    hud.classList.remove('hidden', 'good', 'warn');
+    hud.textContent = text;
+    hudFlashUntil = Date.now() + 1800;
+    setTimeout(() => { hudFlashUntil = 0; }, 1850);
+  }
+
+  // 用户主动点原生控件时，抑制窗口内事件不发送 —— 极端情况下（拖动条在抑制期）用 pointerdown 解锁
+  videoEl.addEventListener('pointerdown', () => { if (Date.now() < S.suppress) S.suppress = Date.now() + 250; }, true);
+  videoEl.addEventListener('keydown', () => { S.suppress = 0; }, true);
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && S.joined && S.video) syncNow(true);
+  });
+
+  // ------------------------------------------------------------------ 顶部 / 成员
+  function renderAvatars() {
+    const box = $('#avatars');
+    box.innerHTML = '';
+    S.members.slice(0, 6).forEach(m => {
+      const d = document.createElement('div');
+      d.className = 'ava' + (m.cid === cid ? ' me' : '');
+      d.style.background = m.color;
+      d.textContent = (m.name || '?').slice(0, 1).toUpperCase();
+      d.title = m.name;
+      if (m.host) d.innerHTML += '<span class="crown">👑</span>';
+      box.appendChild(d);
+    });
+    if (S.members.length > 6) {
+      const more = document.createElement('div');
+      more.className = 'ava';
+      more.style.background = '#2b3348'; more.style.color = '#cfd6e6';
+      more.textContent = '+' + (S.members.length - 6);
+      box.appendChild(more);
+    }
+  }
+
+  function renderMembers() {
+    $('#tab-member-count').textContent = S.members.length;
+    const box = $('#memberlist');
+    box.innerHTML = '';
+    S.members.forEach(m => {
+      const d = document.createElement('div');
+      d.className = 'member';
+      d.innerHTML =
+        '<div class="m-ava" style="background:' + m.color + '">' + esc((m.name || '?').slice(0, 1).toUpperCase()) + '</div>' +
+        '<div class="mi"><b>' + esc(m.name) +
+        (m.host ? ' <span class="tag">房主</span>' : '') +
+        (m.cid === cid ? ' <span class="tag me">我</span>' : '') +
+        '</b><i>' + (m.cid === cid ? '这是你' : '已加入') + '</i></div>';
+      box.appendChild(d);
+    });
+    const host = S.members.find(x => x.host);
+    $('#members-hint').textContent = '房主：' + (host ? host.name : '—') + ' · 共 ' + S.members.length + ' 人';
+  }
+
+  function renderControl() {
+    const isHost = S.host === cid;
+    const btn = $('#btn-control');
+    btn.classList.toggle('hidden', !isHost);
+    const hostOnly = S.control === 'host';
+    btn.textContent = hostOnly ? '👑 仅房主可控' : '👥 人人可控';
+    btn.classList.toggle('on', hostOnly);
+    const chk = $('#chk-hostonly');
+    chk.checked = hostOnly;
+    chk.disabled = !isHost;
+  }
+
+  $('#btn-control').addEventListener('click', () => {
+    send({ t: 'room', control: S.control === 'host' ? 'all' : 'host' });
+  });
+  $('#chk-hostonly').addEventListener('change', (e) => {
+    send({ t: 'room', control: e.target.checked ? 'host' : 'all' });
+  });
+
+  // ------------------------------------------------------------------ 片源弹窗
+  function openSource() {
+    $('#source-modal').classList.remove('hidden');
+    switchSrcTab('emby');
+    embyEnsure();
+  }
+  function closeSource() { $('#source-modal').classList.add('hidden'); }
+  $('#btn-source').addEventListener('click', openSource);
+  $$('[data-open-source]').forEach(b => b.addEventListener('click', openSource));
+  $('#btn-close-source').addEventListener('click', closeSource);
+  $('#source-modal').addEventListener('click', (e) => { if (e.target.id === 'source-modal') closeSource(); });
+
+  function normalizeUrl(url) {
+    url = (url || '').trim();
+    if (!url) return '';
+    if (/^([a-z][a-z0-9+.-]*:)?\/\//i.test(url)) return url;
+    if (/^[a-z][a-z0-9+.-]*:/i.test(url)) return url;      // local: / blob: / data:
+    const first = url.split('/')[0];
+    if (url.includes('/') && first.includes('.') && !url.startsWith('.')) return 'https://' + url;  // 裸域名
+    return url;                                             // 相对路径
+  }
+
+  function playUrl(url, title) {
+    url = normalizeUrl(url);
+    if (!url) { toast('请先填一个视频直链'); return; }
+    send({ t: 'video', video: { url, title: (title || '').trim() || decodeURIComponent(url.split('/').pop().split('?')[0] || '视频'), kind: 'auto' } });
+    closeSource();
+  }
+  $('#btn-play-url').addEventListener('click', () => playUrl($('#src-url').value, $('#src-title').value));
+  $('#src-url').addEventListener('keydown', e => { if (e.key === 'Enter') playUrl($('#src-url').value, $('#src-title').value); });
+  $$('.preset').forEach(p => p.addEventListener('click', () => playUrl(p.dataset.url, p.dataset.title)));
+  $('#btn-preset-demo').addEventListener('click', () => playUrl('media/demo1.mp4', '内置演示片 · 色彩测试（90 秒）'));
+  $('#src-file').addEventListener('change', (e) => {
+    const f = e.target.files && e.target.files[0];
+    if (!f) return;
+    loadLocalFile(f, true);
+    closeSource();
+    toast('已载入本地文件，进度会同步给所有人');
+  });
+
+  // ------------------------------------------------------------------ 聊天
+  const chatList = $('#chatlist'), chatInput = $('#chat-input');
+  let nearBottom = true;
+  chatList.addEventListener('scroll', () => {
+    nearBottom = chatList.scrollHeight - chatList.scrollTop - chatList.clientHeight < 60;
+  });
+  function scrollChat(force) {
+    if (force || nearBottom) requestAnimationFrame(() => { chatList.scrollTop = chatList.scrollHeight; });
+  }
+
+  function fmtTime(sec) {
+    sec = Math.max(0, Math.floor(sec || 0));
+    const h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+    return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(s).padStart(2, '0');
+  }
+  function fmtClock(ts) {
+    const d = new Date((ts || Date.now() / 1000) * 1000);
+    return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+  }
+
+  function addChatDom(msg, silent) {
+    const empty = chatList.querySelector('.chat-empty');
+    if (empty) empty.remove();
+    const mine = msg.cid === cid;
+    const div = document.createElement('div');
+    if (msg.kind === 'system' || msg.cid === 'system') {
+      div.className = 'msg sys';
+      div.innerHTML = '<div class="m-text">' + esc(msg.text) + '</div>';
+    } else {
+      div.className = 'msg' + (mine ? ' me' : '');
+      const color = msg.color || '#7c5cff';
+      div.innerHTML =
+        '<div class="m-ava" style="background:' + (mine ? '#3a4258' : color) + '">' + esc((msg.name || '?').slice(0, 1).toUpperCase()) + '</div>' +
+        '<div class="m-body">' +
+          '<div class="m-head"><span class="m-name">' + esc(mine ? '我' : msg.name) + '</span><span class="m-time">' + fmtClock(msg.ts) + '</span></div>' +
+          '<div class="m-text">' + linkify(msg.text) + '</div>' +
+        '</div>';
+    }
+    chatList.appendChild(div);
+    // 限制 DOM 数量
+    while (chatList.children.length > 150) chatList.removeChild(chatList.firstChild);
+    scrollChat(false);
+  }
+
+  function linkify(text) {
+    const safe = esc(text);
+    return safe.replace(/(https?:\/\/[^\s<]+)/g, u => '<a href="' + u + '" target="_blank" rel="noopener" style="color:#8ab4ff">' + u + '</a>');
+  }
+
+  function onChat(msg) {
+    S.chatLog.push(msg);
+    if (S.chatLog.length > 80) S.chatLog = S.chatLog.slice(-80);
+    addChatDom(msg);
+    if (msg.cid === 'system') {
+      const t = msg.text || '';
+      if (/加入了房间/.test(t)) toast(t);
+      return;
+    }
+    if (msg.cid !== cid && !isSideOpen()) {
+      S.unread++;
+      const b = $('#fab-badge');
+      b.textContent = S.unread > 99 ? '99+' : S.unread;
+      b.classList.remove('hidden');
+    }
+    // 对方说话 → 清掉对方输入提示
+    if (S.typing[msg.cid]) { delete S.typing[msg.cid]; renderTyping(); }
+  }
+
+  $('#chat-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const text = chatInput.value.trim();
+    if (!text) return;
+    if (!send({ t: 'chat', text })) { toast('还没连上服务器，消息没发出去'); return; }
+    chatInput.value = '';
+    sendTyping(false);
+    chatInput.focus();
+  });
+
+  chatInput.addEventListener('input', () => {
+    nearBottom = true;
+    sendTyping(true);
+  });
+  chatInput.addEventListener('blur', () => sendTyping(false));
+
+  function sendTyping(on) {
+    clearTimeout(S.typTimer);
+    if (on) {
+      const now = Date.now();
+      if (now - S.lastTypingSent > 1500) { send({ t: 'typing', on: true }); S.lastTypingSent = now; }
+      S.typTimer = setTimeout(() => { send({ t: 'typing', on: false }); S.lastTypingSent = 0; }, 2200);
+    } else if (S.lastTypingSent) {
+      send({ t: 'typing', on: false });
+      S.lastTypingSent = 0;
+    }
+  }
+
+  function onTyping(m) {
+    if (m.on) S.typing[m.cid] = { name: m.name, ts: Date.now() };
+    else delete S.typing[m.cid];
+    renderTyping();
+  }
+  function renderTyping() {
+    const now = Date.now();
+    const names = Object.values(S.typing).filter(t => now - t.ts < 4000).map(t => t.name);
+    for (const k of Object.keys(S.typing)) if (now - S.typing[k].ts >= 4000) delete S.typing[k];
+    $('#typing').textContent = names.length ? (names.slice(0, 2).join('、') + (names.length > 2 ? ' 等 ' + names.length + ' 人' : '') + ' 正在输入…') : '';
+  }
+  setInterval(renderTyping, 1000);
+
+  // 聊天表情面板
+  $('#btn-emoji').addEventListener('click', (e) => {
+    e.stopPropagation();
+    const pop = $('#emoji-pop');
+    if (!pop.children.length) {
+      EMOJIS.forEach(em => {
+        const b = document.createElement('button');
+        b.type = 'button'; b.textContent = em;
+        b.addEventListener('click', () => {
+          chatInput.value += em; chatInput.focus();
+          pop.classList.add('hidden');
+        });
+        pop.appendChild(b);
+      });
+    }
+    pop.classList.toggle('hidden');
+  });
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#emoji-pop') && !e.target.closest('#btn-emoji')) $('#emoji-pop').classList.add('hidden');
+  });
+
+  // ------------------------------------------------------------------ 弹幕
+  $$('.react').forEach(b => b.addEventListener('click', () => {
+    const now = Date.now();
+    if (now - S.reactThrottle < 250) return;
+    S.reactThrottle = now;
+    send({ t: 'reaction', emoji: b.dataset.emoji, x: 12 + Math.random() * 76 });
+  }));
+
+  function spawnEmoji(emoji, x, name) {
+    const layer = $('#reactions');
+    if (layer.children.length > 40) layer.removeChild(layer.firstChild);
+    const d = document.createElement('div');
+    d.className = 'float-emoji';
+    d.style.left = clamp(x || 50, 4, 92) + '%';
+    d.style.setProperty('--rot', (Math.random() * 40 - 20) + 'deg');
+    d.style.animationDuration = (2.3 + Math.random() * 0.9) + 's';
+    d.innerHTML = esc(emoji) + (name ? '<span class="who">' + esc(name) + '</span>' : '');
+    layer.appendChild(d);
+    setTimeout(() => d.remove(), 3400);
+  }
+
+  // ------------------------------------------------------------------ 侧栏 / 移动端
+  const side = $('#side');
+  function isSideOpen() {
+    if (window.innerWidth > 900) return true;
+    return side.classList.contains('open');
+  }
+  function openSide(tab) {
+    side.classList.add('open');
+    S.unread = 0;
+    $('#fab-badge').classList.add('hidden');
+    if (tab) switchTab(tab);
+    scrollChat(true);
+    if (!tab || tab === 'chat') setTimeout(() => chatInput.focus(), 320);
+  }
+  function closeSide() { side.classList.remove('open'); }
+  $('#fab-chat').addEventListener('click', () => { if (side.classList.contains('open')) closeSide(); else openSide('chat'); });
+  $('#btn-close-side').addEventListener('click', closeSide);
+  $('#side-handle').addEventListener('click', closeSide);
+
+  function switchTab(name) {
+    $$('.tab').forEach(t => t.classList.toggle('active', t.dataset.tab === name));
+    $('#pane-chat').classList.toggle('hidden', name !== 'chat');
+    $('#pane-members').classList.toggle('hidden', name !== 'members');
+    if (name === 'chat') scrollChat(true);
+  }
+  $$('.tab').forEach(t => t.addEventListener('click', () => switchTab(t.dataset.tab)));
+
+  // ------------------------------------------------------------------ 邀请链接
+  function copyInvite() {
+    const link = location.origin + '/?room=' + encodeURIComponent(S.room || '');
+    const done = () => toast('邀请链接已复制：' + link, 2600);
+    if (navigator.clipboard && window.isSecureContext) {
+      navigator.clipboard.writeText(link).then(done).catch(() => fallbackCopy(link, done));
+    } else fallbackCopy(link, done);
+  }
+  function fallbackCopy(text, done) {
+    const ta = document.createElement('textarea');
+    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); done(); } catch (e) { toast('复制失败，请手动复制链接'); }
+    ta.remove();
+  }
+  $('#btn-copy').addEventListener('click', copyInvite);
+  $('#tb-room').addEventListener('click', copyInvite);
+
+  // ------------------------------------------------------------------ 键盘快捷键
+  document.addEventListener('keydown', (e) => {
+    const tag = (e.target.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || e.ctrlKey || e.metaKey || e.altKey) return;
+    if ($('#room').classList.contains('hidden')) return;
+    const v = videoEl;
+    if (e.code === 'Space') { e.preventDefault(); if (v.paused) { S.suppress = 0; v.play().catch(() => {}); } else v.pause(); }
+    else if (e.code === 'ArrowRight') { S.suppress = 0; v.currentTime = Math.min((v.duration || 1e9), v.currentTime + 5); }
+    else if (e.code === 'ArrowLeft') { S.suppress = 0; v.currentTime = Math.max(0, v.currentTime - 5); }
+    else if (e.key === 'f' || e.key === 'F') {
+      const sc = $('#screen');
+      if (document.fullscreenElement) document.exitFullscreen();
+      else if (sc.requestFullscreen) sc.requestFullscreen();
+    }
+    else if (e.key === 'Escape') closeSource();
+  });
+
+  // 页面关闭时离开
+  window.addEventListener('beforeunload', () => { if (S.ws) { try { S.ws.close(); } catch (e) {} } });
+
+  // ------------------------------------------------------------------ 片库（MediaHub / Emby）
+  // 说明：MediaHub 是我们自己那台 Emby 兼容宿主。浏览器直连有跨域问题，
+  // 所以优先走本机服务端的 /api/emby 代理；代理不存在时（Minis 静态预览 / 静态托管）退化为直连（MediaHub 带 CORS *）。
+  const E = {
+    base: '', libs: [], libId: '', items: [], total: 0, limit: 30, mode: 'lib', q: '',
+    cache: new Map(), loading: false, seriesItem: null, authed: false,
+  };
+  const EMBY_FALLBACK_BASE = 'https://mediahub-sg-9jyy.onrender.com';
+  let embyInited = false;
+
+  function normalizeBase(b) {
+    b = (b || '').trim().replace(/\/+$/, '');
+    if (!b) return '';
+    if (!/^https?:\/\//i.test(b)) b = 'https://' + b;
+    return b;
+  }
+  function embyBase() {
+    return normalizeBase($('#emby-base').value) || normalizeBase(LS.get('emby_base', '')) || EMBY_FALLBACK_BASE;
+  }
+
+  async function embyGet(path, opts) {
+    opts = opts || {};
+    const base = embyBase();
+    const ck = base + '|' + path;
+    if (!opts.noCache) {
+      const hit = E.cache.get(ck);
+      if (hit && Date.now() - hit.t < (opts.ttl || 60000)) return hit.d;
+    }
+    const put = (d) => {
+      E.cache.set(ck, { t: Date.now(), d: d });
+      if (E.cache.size > 100) E.cache.delete(E.cache.keys().next().value);
+      return d;
+    };
+    // 1) 走自己服务端的代理
+    let proxied = null;
+    try {
+      const r = await fetch('/api/emby?base=' + encodeURIComponent(base) + '&path=' + encodeURIComponent(path));
+      const ct = r.headers.get('content-type') || '';
+      if (ct.indexOf('json') >= 0) {
+        const j = await r.json();
+        if (r.ok) proxied = j;
+        else {
+          const msg = (j && j.error) ? String(j.error) : ('HTTP ' + r.status);
+          throw new Error(msg);
+        }
+      }
+    } catch (e) {
+      const m = String(e && e.message || e);
+      if (/^(upstream|bad path|HTTP \d)/.test(m)) throw new Error(m === 'bad path' ? '路径不被允许' : m);
+      // 网络错误 / 404 静态页 → 尝试直连
+    }
+    if (proxied) return put(proxied);
+    // 2) 直连 MediaHub
+    let r2;
+    try { r2 = await fetch(base + path); }
+    catch (e) { throw new Error('连不上 MediaHub（' + (e && e.message || e) + '）'); }
+    if (!r2.ok) throw new Error('MediaHub 返回 HTTP ' + r2.status);
+    return put(await r2.json());
+  }
+
+  function embySetStatus(html, isErr) {
+    const el = $('#emby-status');
+    el.innerHTML = html;
+    el.classList.toggle('err', !!isErr);
+  }
+
+  async function embyEnsure() {
+    if (embyInited) return;
+    embyInited = true;
+    let base = normalizeBase(LS.get('emby_base', ''));
+    if (!base) {
+      try {
+        const r = await fetch('/api/emby-config');
+        if (r.ok) { const j = await r.json(); if (j && j.base) base = normalizeBase(j.base); }
+      } catch (e) {}
+    }
+    $('#emby-base').value = base || EMBY_FALLBACK_BASE;
+    embyConnect();
+  }
+
+  async function embyConnect() {
+    const base = normalizeBase($('#emby-base').value) || EMBY_FALLBACK_BASE;
+    $('#emby-base').value = base;
+    LS.set('emby_base', base);
+    E.cache.clear(); E.libs = []; E.libId = ''; E.items = []; E.mode = 'lib';
+    embySetStatus('正在读取片库…');
+    $('#emby-libs').classList.add('hidden');
+    $('#emby-grid').innerHTML = '';
+    $('#emby-more-wrap').classList.add('hidden');
+    $('#emby-search-row').classList.add('hidden');
+    $('#btn-emby-back').classList.add('hidden');
+    try {
+      const d = await embyGet('/emby/UserViews');
+      const libs = (d.Items || []).filter(x => x.CollectionType !== 'playlists' && x.CollectionType !== 'boxsets');
+      if (!libs.length) { embySetStatus('这台服务器没有可用的片库', true); return; }
+      E.libs = libs;
+      $('#emby-libs').classList.remove('hidden');
+      $('#emby-search-row').classList.remove('hidden');
+      renderLibs();
+      embySetStatus('共 <b>' + libs.length + '</b> 个片库，点上面的胶囊切换，或直接搜片名');
+      const want = LS.get('emby_lib', '');
+      const pick = libs.find(l => l.Id === want) || libs.find(l => /1080p|手机可播/.test(l.Name)) || libs[0];
+      loadLib(pick.Id);
+    } catch (e) {
+      embySetStatus('连接失败：' + esc(e.message || e) + '<br>检查地址能不能打开，或稍后再试', true);
+    }
+  }
+
+  function renderLibs() {
+    const box = $('#emby-libs');
+    box.innerHTML = '';
+    E.libs.forEach(l => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'lib' + (l.Id === E.libId ? ' active' : '');
+      b.textContent = l.Name;
+      b.addEventListener('click', () => loadLib(l.Id));
+      box.appendChild(b);
+    });
+    const act = box.querySelector('.lib.active');
+    if (act && act.scrollIntoView) { try { act.scrollIntoView({ block: 'nearest', inline: 'center' }); } catch (e) {} }
+  }
+
+  function posterUrl(id) {
+    return embyBase() + '/emby/Items/' + encodeURIComponent(id) + '/Images/Primary?maxWidth=300&quality=80&api_key=x';
+  }
+
+  function renderItems(items, append) {
+    const grid = $('#emby-grid');
+    grid.style.display = '';
+    if (!append) grid.innerHTML = '';
+    if (!items.length && !append) {
+      grid.innerHTML = '<div class="chat-empty" style="grid-column:1/-1">这里没有内容</div>';
+      return;
+    }
+    items.forEach(it => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'ci';
+      b.dataset.id = it.Id;
+      const badge = it.Type === 'Series' ? '剧集' : (it.Type === 'Episode' ? '单集' : '');
+      b.innerHTML =
+        '<span class="ci-poster"><span class="ci-ph">🎞️</span>' +
+        (badge ? '<span class="ci-badge">' + badge + '</span>' : '') + '</span>' +
+        '<span class="ci-name">' + esc(clip(it.Name || '未命名', 26)) + '</span>';
+      const img = document.createElement('img');
+      img.loading = 'lazy';
+      img.alt = '';
+      img.src = posterUrl(it.Id);
+      img.onerror = () => { try { img.remove(); } catch (e) {} };
+      b.querySelector('.ci-poster').prepend(img);
+      b.addEventListener('click', () => onItemClick(it, b));
+      grid.appendChild(b);
+    });
+  }
+
+  async function loadLib(id) {
+    E.libId = id; E.mode = 'lib'; E.q = ''; E.seriesItem = null;
+    LS.set('emby_lib', id);
+    renderLibs();
+    $('#btn-emby-back').classList.add('hidden');
+    const sInp = $('#emby-search'); if (sInp) sInp.value = '';
+    const lib = E.libs.find(l => l.Id === id) || {};
+    embySetStatus('《' + esc(lib.Name || id) + '》读取中…');
+    try {
+      const d = await embyGet('/emby/Users/u1/Items?ParentId=' + encodeURIComponent(id) + '&Recursive=true&StartIndex=0&Limit=' + E.limit + '&Fields=Overview');
+      E.items = d.Items || [];
+      E.total = d.TotalRecordCount != null ? d.TotalRecordCount : E.items.length;
+      renderItems(E.items, false);
+      embySetStatus('《' + esc(lib.Name || id) + '》共 <b>' + E.total + '</b> 部 · 点海报选片');
+      $('#emby-more-wrap').classList.toggle('hidden', E.items.length >= E.total);
+    } catch (e) {
+      embySetStatus('读取片库失败：' + esc(e.message || e), true);
+    }
+  }
+
+  async function embyMore() {
+    if (E.loading) return;
+    E.loading = true;
+    const start = E.items.length;
+    try {
+      let path;
+      if (E.mode === 'search') {
+        path = '/emby/Users/u1/Items?Recursive=true&SearchTerm=' + encodeURIComponent(E.q) + '&StartIndex=' + start + '&Limit=' + E.limit;
+      } else {
+        path = '/emby/Users/u1/Items?ParentId=' + encodeURIComponent(E.libId) + '&Recursive=true&StartIndex=' + start + '&Limit=' + E.limit;
+      }
+      const d = await embyGet(path);
+      const more = d.Items || [];
+      E.items = E.items.concat(more);
+      renderItems(more, true);
+      const total = d.TotalRecordCount != null ? d.TotalRecordCount : E.total;
+      $('#emby-more-wrap').classList.toggle('hidden', E.items.length >= total || !more.length);
+    } catch (e) {
+      toast('加载更多失败：' + (e.message || e));
+    } finally {
+      E.loading = false;
+    }
+  }
+
+  async function embySearch(q) {
+    q = (q || '').trim();
+    if (!q) { if (E.libId) loadLib(E.libId); return; }
+    E.mode = 'search'; E.q = q;
+    $('#btn-emby-back').classList.remove('hidden');
+    embySetStatus('搜索「' + esc(q) + '」…');
+    try {
+      const d = await embyGet('/emby/Users/u1/Items?Recursive=true&SearchTerm=' + encodeURIComponent(q) + '&Limit=' + E.limit, { ttl: 15000 });
+      E.items = d.Items || [];
+      E.total = d.TotalRecordCount != null ? d.TotalRecordCount : E.items.length;
+      renderItems(E.items, false);
+      embySetStatus(E.items.length ? '搜索到 <b>' + E.total + '</b> 个结果' : '没找到「' + esc(q) + '」', !E.items.length);
+      $('#emby-more-wrap').classList.toggle('hidden', E.items.length >= E.total);
+    } catch (e) {
+      embySetStatus('搜索失败：' + esc(e.message || e), true);
+    }
+  }
+
+  function onItemClick(it, btn) {
+    if (it.Type === 'Series') { loadEpisodes(it); return; }
+    embyPlay(it, '', btn);
+  }
+
+  async function loadEpisodes(item) {
+    E.mode = 'episodes'; E.seriesItem = item;
+    embySetStatus('《' + esc(item.Name) + '》读取剧集中…');
+    try {
+      let d = await embyGet('/emby/Shows/' + encodeURIComponent(item.Id) + '/Episodes?UserId=u1', { ttl: 30000 });
+      let eps = d.Items || [];
+      if (!eps.length) {
+        d = await embyGet('/emby/Users/u1/Items?ParentId=' + encodeURIComponent(item.Id) + '&Recursive=true&Limit=100', { ttl: 30000 });
+        eps = d.Items || [];
+      }
+      const grid = $('#emby-grid');
+      grid.style.display = 'block';
+      grid.innerHTML = '';
+      $('#emby-more-wrap').classList.add('hidden');
+      $('#btn-emby-back').classList.remove('hidden');
+      if (!eps.length) { embySetStatus('这部剧暂时取不到剧集，换一部试试', true); return; }
+      eps.forEach((ep, i) => {
+        const b = document.createElement('button');
+        b.type = 'button'; b.className = 'ep-card';
+        const num = (ep.ParentIndexNumber != null && ep.IndexNumber != null)
+          ? ('S' + ep.ParentIndexNumber + 'E' + ep.IndexNumber) : ('第' + (i + 1) + '集');
+        b.innerHTML = '<span class="ep-num">' + esc(num) + '</span>' +
+          '<span class="ep-name">' + esc(ep.Name || ('第 ' + (i + 1) + ' 集')) + '</span>' +
+          '<span class="ep-state">▶</span>';
+        b.addEventListener('click', () => embyPlay(ep, item.Name, b));
+        grid.appendChild(b);
+      });
+      embySetStatus('《' + esc(item.Name) + '》共 <b>' + eps.length + '</b> 集 · 点一集开始看');
+    } catch (e) {
+      embySetStatus('读取剧集失败：' + esc(e.message || e), true);
+    }
+  }
+
+  async function embyPlay(item, parentName, btn) {
+    if (btn) btn.classList.add('busy');
+    const base = embyBase();
+    const statusEl = $('#emby-status');
+    const prevStatus = statusEl ? statusEl.innerHTML : '';
+    if (statusEl) { statusEl.classList.remove('err'); statusEl.innerHTML = '<b>正在解析片源…</b>（3–8 秒，片源服务器在找可播地址）'; }
+    try {
+      const d = await embyGet('/emby/Items/' + encodeURIComponent(item.Id) + '/PlaybackInfo', { noCache: true });
+      const ms = d.MediaSources || [];
+      if (!ms.length || (d.ErrorCode && d.ErrorCode !== 'Success')) {
+        toast('这部拿不到可播地址（' + (d.ErrorCode || '无片源') + '），换一部试试', 3200);
+        return;
+      }
+      const m = ms[0];
+      let url = m.DirectStreamUrl || m.Path || '';
+      if (!url) { toast('片源没返回播放地址'); return; }
+      if (url.charAt(0) === '/') url = base + url;
+      const name = item.Name || '视频';
+      const title = (parentName && parentName !== name && name.indexOf(parentName) < 0) ? parentName + ' · ' + name : name;
+      if ((m.Container || '').toLowerCase() === 'mkv') toast('MKV 片源浏览器可能放不了，黑屏就换一部', 3200);
+      send({ t: 'video', video: { url: url, title: title.slice(0, 110), kind: 'auto' } });
+      closeSource();
+    } catch (e) {
+      toast('解析片源失败：' + (e.message || e), 3200);
+    } finally {
+      if (btn) btn.classList.remove('busy');
+      if (statusEl) statusEl.innerHTML = prevStatus;
+    }
+  }
+
+  function switchSrcTab(name) {
+    $$('.src-tab').forEach(t => t.classList.toggle('active', t.dataset.srcTab === name));
+    $('#src-pane-emby').classList.toggle('hidden', name !== 'emby');
+    $('#src-pane-direct').classList.toggle('hidden', name !== 'direct');
+    if (name === 'direct') setTimeout(() => $('#src-url').focus(), 80);
+  }
+  $$('.src-tab').forEach(t => t.addEventListener('click', () => switchSrcTab(t.dataset.srcTab)));
+  $('#btn-emby-connect').addEventListener('click', embyConnect);
+  $('#emby-base').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); embyConnect(); } });
+  $('#btn-emby-search').addEventListener('click', () => embySearch($('#emby-search').value));
+  $('#emby-search').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); embySearch($('#emby-search').value); } });
+  $('#btn-emby-back').addEventListener('click', () => { $('#emby-search').value = ''; if (E.libId) loadLib(E.libId); });
+  $('#btn-emby-more').addEventListener('click', embyMore);
+
+  // ------------------------------------------------------------------ 本地模式（没有服务器时，同浏览器多标签页互联）
+  const LOCAL_COLORS = ['#ff6b6b', '#ffa94d', '#ffd43b', '#69db7c', '#38d9a9', '#4dabf7', '#9775fa', '#f783ac'];
+  function hashCode(str) { let h = 0; for (let i = 0; i < str.length; i++) h = (h * 31 + str.charCodeAt(i)) | 0; return h; }
+  function uid() { return Math.random().toString(16).slice(2, 10); }
+
+  function startLocal(fromFail) {
+    if (S.local) return;
+    S.local = true; S.connected = true; S.joined = true; S.offset = 0;
+    S.joinedAt = Date.now() / 1000;
+    S.me = { cid: cid, name: LS.get('name', '观众'), color: LOCAL_COLORS[Math.abs(hashCode(cid)) % LOCAL_COLORS.length] };
+    S.peers = {}; S.chatLog = [];
+    setNet('本地模式', 'ok');
+    $('#chatlist').innerHTML = '';
+    const tip = fromFail
+      ? '没连上服务器，已进入本地模式（只能同一浏览器多标签同步）。部署 server.py 后即可跨设备一起看 🍿'
+      : '本地预览模式：没有后端服务器。同一浏览器再开一个标签页、输入房间号 ' + S.room + ' 就能看到同步效果 🍿';
+    addChatDom({ id: uid(), cid: 'system', kind: 'system', text: tip, ts: Date.now() / 1000 });
+    try {
+      S.ch = new BroadcastChannel('wp:' + S.room);
+      S.ch.onmessage = (e) => localReceive(e.data);
+    } catch (e) { toast('这个浏览器不支持本地多标签同步'); }
+    refreshLocalMembers();
+    localBeacon();
+    clearInterval(S.beaconTimer); clearInterval(S.pruneTimer);
+    S.beaconTimer = setInterval(localBeacon, 2500);
+    S.pruneTimer = setInterval(pruneLocalPeers, 4000);
+    updateEmptyState();
+    if (fromFail) toast('没连上服务器，已切到本地模式（仅同一浏览器多标签可用）', 3200);
+  }
+
+  function stopLocal() {
+    if (S.ch) { try { S.ch.postMessage({ k: 'bye', cid: cid }); S.ch.close(); } catch (e) {} S.ch = null; }
+    clearInterval(S.beaconTimer); clearInterval(S.pruneTimer);
+    S.local = false; S.peers = {}; S.chatLog = []; S.joined = false; S.connected = false;
+  }
+
+  function localRaw(p) { if (S.ch) { try { S.ch.postMessage(p); } catch (e) {} } }
+  function localBeacon() {
+    if (!S.ch) return;
+    localRaw({ k: 'hi', m: { cid: cid, name: S.me.name, color: S.me.color, joined: S.joinedAt }, probe: true });
+  }
+  function pruneLocalPeers() {
+    const now = Date.now(); let changed = false;
+    for (const k of Object.keys(S.peers)) {
+      if (now - S.peers[k].last > 7000) { delete S.peers[k]; changed = true; }
+    }
+    if (changed) refreshLocalMembers();
+  }
+  function refreshLocalMembers() {
+    if (!S.local) return;
+    const list = [{ cid: cid, name: S.me.name, color: S.me.color, joined: S.joinedAt, host: false, idle: false }];
+    Object.values(S.peers).forEach(p => list.push({ cid: p.cid, name: p.name, color: p.color, joined: p.joined, host: false, idle: false }));
+    list.sort((a, b) => a.joined - b.joined);
+    if (list.length) list[0].host = true;
+    onMembers(list);
+  }
+
+  function localSend(o) {
+    const t = o.t;
+    if (t === 'chat') {
+      const msg = { id: uid(), cid: cid, name: S.me.name, color: S.me.color, kind: 'chat', text: o.text, ts: Date.now() / 1000 };
+      onChat(msg);
+      localRaw({ k: 'chat', msg: msg });
+    } else if (t === 'reaction') {
+      spawnEmoji(o.emoji, o.x, S.me.name);
+      localRaw({ k: 'react', emoji: o.emoji, x: o.x, name: S.me.name });
+    } else if (t === 'typing') {
+      localRaw({ k: 'typing', cid: cid, name: S.me.name, on: !!o.on });
+    } else if (t === 'video') {
+      if (S.control === 'host' && S.host !== cid) { toast('只有房主能切换片源'); return; }
+      S.play = { playing: false, time: 0, rate: 1, ts: Date.now() / 1000 };
+      onVideoMsg({ video: o.video, by: S.me.name });
+      const sm = { id: uid(), cid: 'system', kind: 'system', text: S.me.name + ' 换片了：' + String(o.video.title || o.video.url).slice(0, 60), ts: Date.now() / 1000 };
+      onChat(sm); localRaw({ k: 'chat', msg: sm });
+      localRaw({ k: 'video', video: o.video, by: S.me.name, byCid: cid });
+    } else if (t === 'ctl') {
+      if (S.control === 'host' && S.host !== cid) { toast('当前是「房主控制」模式'); return; }
+      syncNow(true);
+      localRaw({ k: 'ctl', action: o.action, by: S.me.name, byCid: cid, playing: S.play.playing, time: expectedTime(), rate: S.play.rate, ts: Date.now() / 1000 });
+    } else if (t === 'room') {
+      if (S.host !== cid) { toast('只有房主能改这个设置'); return; }
+      S.control = o.control; renderControl();
+      localRaw({ k: 'room', control: o.control, byCid: cid });
+    }
+  }
+
+  function localReceive(p) {
+    if (!S.local || !p || !p.k) return;
+    switch (p.k) {
+      case 'hi': {
+        if (!p.m || p.m.cid === cid) return;
+        const known = !!S.peers[p.m.cid];
+        S.peers[p.m.cid] = { cid: p.m.cid, name: p.m.name, color: p.m.color, joined: p.m.joined, last: Date.now() };
+        if (!known) {
+          if (p.probe) {
+            localRaw({ k: 'hi', m: { cid: cid, name: S.me.name, color: S.me.color, joined: S.joinedAt }, probe: false });
+            if (S.chatLog.length) localRaw({ k: 'hist', chat: S.chatLog.slice(-40) });
+            if (S.video) localRaw({ k: 'state', video: S.video, play: { playing: S.play.playing, time: expectedTime(), rate: S.play.rate, ts: Date.now() / 1000 } });
+          } else {
+            localRaw({ k: 'hist_req' });
+          }
+          refreshLocalMembers();
+        }
+        break;
+      }
+      case 'hist_req': if (S.chatLog.length) localRaw({ k: 'hist', chat: S.chatLog.slice(-40) }); break;
+      case 'hist':
+        (p.chat || []).forEach(m => { if (!m.id || !S.chatLog.some(x => x.id === m.id)) onChat(m); });
+        scrollChat(true);
+        break;
+      case 'state':
+        if (p.video && !S.video) onVideoMsg({ video: p.video, by: '', silent: true });
+        if (p.play) {
+          S.play = { playing: !!p.play.playing, time: +p.play.time || 0, rate: +p.play.rate || 1, ts: +p.play.ts || Date.now() / 1000 };
+          syncNow(true);
+        }
+        break;
+      case 'bye': delete S.peers[p.cid]; refreshLocalMembers(); break;
+      case 'chat': onChat(p.msg); break;
+      case 'ctl':
+        if (S.control === 'host' && S.host !== p.byCid) break;
+        onCtl(p);
+        break;
+      case 'video':
+        if (S.control === 'host' && S.host !== p.byCid) break;
+        toast('🎬 ' + p.by + ' 换了片源：' + (p.video.title || '…'), 2600);
+        onVideoMsg({ video: p.video, by: p.by });
+        break;
+      case 'react': spawnEmoji(p.emoji, p.x, p.name); break;
+      case 'typing': onTyping({ cid: p.cid, name: p.name, on: p.on }); break;
+      case 'room': S.control = p.control; renderControl(); break;
+    }
+  }
+
+  // 调试句柄
+  window.__wp = S;
+})();

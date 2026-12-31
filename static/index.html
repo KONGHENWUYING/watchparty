@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1">
+<meta name="theme-color" content="#0b0d14">
+<title>一起看 · 在线同步观影</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- ================= 首页 ================= -->
+<section id="landing" class="landing">
+  <div class="landing-bg"></div>
+  <div class="landing-inner">
+    <div class="brand">
+      <div class="brand-mark">
+        <svg viewBox="0 0 48 48" width="34" height="34" aria-hidden="true">
+          <rect x="3" y="9" width="42" height="30" rx="7" fill="none" stroke="currentColor" stroke-width="3"/>
+          <path d="M20 18.5v11l9.5-5.5z" fill="currentColor"/>
+          <circle cx="9" cy="14" r="1.6" fill="currentColor"/><circle cx="9" cy="34" r="1.6" fill="currentColor"/>
+          <circle cx="39" cy="14" r="1.6" fill="currentColor"/><circle cx="39" cy="34" r="1.6" fill="currentColor"/>
+        </svg>
+      </div>
+      <div>
+        <h1>一起看</h1>
+        <p class="brand-sub">WatchParty · 同步播放 + 实时聊天</p>
+      </div>
+    </div>
+
+    <p class="tagline">异地也能并肩坐在同一排。<br>一个人暂停，所有人一起暂停；想说话，直接打字。</p>
+
+    <div class="card form-card">
+      <label class="field">
+        <span>昵称</span>
+        <input id="in-name" type="text" maxlength="16" placeholder="例如：小李" autocomplete="nickname">
+      </label>
+
+      <label class="field">
+        <span>房间号</span>
+        <div class="row">
+          <input id="in-room" type="text" maxlength="40" placeholder="4 位房间号" autocomplete="off" autocapitalize="characters">
+          <button id="btn-dice" class="btn ghost sm" type="button" title="随机生成房间号">随机</button>
+        </div>
+      </label>
+
+      <button id="btn-enter" class="btn primary big" type="button">进 入 房 间</button>
+      <p class="hint">把链接发给朋友，他们打开就能进同一个房间。</p>
+    </div>
+
+    <div class="feats">
+      <div class="feat"><b>⏯ 同步播放</b><span>播放 / 暂停 / 拖动进度，全员帧级跟随，自动纠偏</span></div>
+      <div class="feat"><b>💬 实时聊天</b><span>文字 + 表情弹幕，正在输入提示</span></div>
+      <div class="feat"><b>🎞 MediaHub 片库</b><span>海报墙 + 搜索直接选片，也支持任意直链与本地文件</span></div>
+      <div class="feat"><b>👑 房主控制</b><span>可切换「人人可控」或「只有房主能动进度」</span></div>
+    </div>
+  </div>
+</section>
+
+<!-- ================= 房间 ================= -->
+<section id="room" class="room hidden">
+  <header class="topbar">
+    <div class="tb-left">
+      <button id="btn-home" class="icon-btn" type="button" title="返回首页">
+        <svg viewBox="0 0 24 24" width="20" height="20"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+      <div class="room-code" id="tb-room" title="点击复制邀请链接">
+        <span class="dot"></span><span id="tb-room-text">----</span>
+      </div>
+      <button id="btn-copy" class="btn ghost sm" type="button">复制邀请链接</button>
+    </div>
+
+    <div class="tb-right">
+      <div id="avatars" class="avatars"></div>
+      <button id="btn-source" class="btn ghost sm" type="button">🎬 片源</button>
+      <button id="btn-control" class="btn ghost sm hidden" type="button" title="点击切换控制模式">👑 房主控制</button>
+      <span id="net" class="net" title="连接状态">连接中…</span>
+    </div>
+  </header>
+
+  <main class="stage">
+    <div class="screen" id="screen">
+      <video id="video" playsinline webkit-playsinline controls preload="metadata"></video>
+
+      <!-- 没有片源 -->
+      <div id="empty" class="empty">
+        <div class="empty-ic">🎞️</div>
+        <h3>还没有片源</h3>
+        <p>选一部片子，大家一起看。第一个选片的人定调，之后谁都可以换片。</p>
+        <div class="empty-btns">
+          <button class="btn primary" type="button" data-open-source>选择片源</button>
+          <button class="btn ghost" type="button" id="btn-preset-demo">▶ 直接看内置演示片</button>
+        </div>
+      </div>
+
+      <div id="hud" class="hud hidden"></div>
+      <div id="bigplay" class="bigplay hidden"><div class="bigplay-btn">▶</div><span>点击开始播放</span></div>
+      <div id="loader" class="loader hidden"><div class="spinner"></div></div>
+      <div id="reactions" class="reactions"></div>
+      <div id="video-title" class="video-title"></div>
+    </div>
+
+    <div class="underbar">
+      <div class="react-bar">
+        <span class="rb-label">弹幕</span>
+        <button class="react" data-emoji="❤️">❤️</button>
+        <button class="react" data-emoji="😂">😂</button>
+        <button class="react" data-emoji="😱">😱</button>
+        <button class="react" data-emoji="😭">😭</button>
+        <button class="react" data-emoji="🔥">🔥</button>
+        <button class="react" data-emoji="👏">👏</button>
+        <button class="react" data-emoji="🍿">🍿</button>
+        <button class="react" data-emoji="🤔">🤔</button>
+      </div>
+      <div class="sync-note" id="sync-note">等待加入…</div>
+    </div>
+  </main>
+
+  <aside class="side" id="side">
+    <div class="side-handle" id="side-handle"><span></span></div>
+    <div class="tabs">
+      <button class="tab active" data-tab="chat" type="button">聊天</button>
+      <button class="tab" data-tab="members" type="button">成员 <span id="tab-member-count">0</span></button>
+      <button id="btn-close-side" class="icon-btn side-close" type="button" title="收起">✕</button>
+    </div>
+
+    <div id="pane-chat" class="pane">
+      <div id="chatlist" class="chatlist"></div>
+      <div id="typing" class="typing"></div>
+      <form id="chat-form" class="chat-form" autocomplete="off">
+        <button type="button" class="icon-btn emoji-btn" id="btn-emoji" title="表情">😊</button>
+        <input id="chat-input" type="text" maxlength="600" placeholder="说点什么…" enterkeyhint="send">
+        <button class="btn primary sm send" type="submit">发送</button>
+      </form>
+    </div>
+
+    <div id="pane-members" class="pane hidden">
+      <div id="memberlist" class="memberlist"></div>
+      <div class="members-foot">
+        <label class="switch-row">
+          <span>只有房主能控制进度</span>
+          <input type="checkbox" id="chk-hostonly">
+          <i class="switch"></i>
+        </label>
+        <p class="hint" id="members-hint">房主：—</p>
+      </div>
+    </div>
+
+    <div id="emoji-pop" class="emoji-pop hidden"></div>
+  </aside>
+
+  <!-- 移动端聊天悬浮按钮 -->
+  <button id="fab-chat" class="fab" type="button">
+    <svg viewBox="0 0 24 24" width="22" height="22"><path d="M21 12a8 8 0 0 1-8 8H7l-4 3v-5.5A8 8 0 1 1 21 12z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+    <span id="fab-badge" class="badge hidden">0</span>
+  </button>
+</section>
+
+<!-- ================= 片源弹窗 ================= -->
+<div id="source-modal" class="modal hidden">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h3>选择片源</h3>
+      <button class="icon-btn" id="btn-close-source" type="button">✕</button>
+    </div>
+
+    <div class="src-tabs">
+      <button class="src-tab active" data-src-tab="emby" type="button">🎞 片库</button>
+      <button class="src-tab" data-src-tab="direct" type="button">🔗 直链 / 本地 / 演示</button>
+    </div>
+
+    <!-- ---------- 片库（MediaHub / Emby） ---------- -->
+    <div class="src-pane" id="src-pane-emby">
+      <div class="emby-bar">
+        <input id="emby-base" type="url" placeholder="https://mediahub-sg-9jyy.onrender.com" autocapitalize="off" autocorrect="off" spellcheck="false">
+        <button id="btn-emby-connect" class="btn primary sm" type="button">连接</button>
+      </div>
+      <div id="emby-status" class="emby-status">点「连接」读取片库</div>
+
+      <div id="emby-libs" class="libs hidden"></div>
+
+      <div id="emby-search-row" class="emby-search-row hidden">
+        <input id="emby-search" type="search" placeholder="搜片名，例如：三体" autocomplete="off">
+        <button id="btn-emby-search" class="btn ghost sm" type="button">搜索</button>
+        <button id="btn-emby-back" class="btn ghost sm hidden" type="button">← 片库</button>
+      </div>
+
+      <div id="emby-grid" class="emby-grid"></div>
+      <div id="emby-more-wrap" class="emby-more hidden">
+        <button id="btn-emby-more" class="btn ghost sm" type="button">加载更多</button>
+      </div>
+    </div>
+
+    <!-- ---------- 直链 / 本地 / 演示 ---------- -->
+    <div class="src-pane hidden" id="src-pane-direct">
+      <label class="field">
+        <span>视频直链 <em>mp4 / m3u8 / webm</em></span>
+        <input id="src-url" type="url" placeholder="https://…/movie.mp4" autocapitalize="off" autocorrect="off" spellcheck="false">
+      </label>
+      <label class="field">
+        <span>片名（可选）</span>
+        <input id="src-title" type="text" maxlength="120" placeholder="例如：让子弹飞">
+      </label>
+      <button id="btn-play-url" class="btn primary big" type="button">🎬 在大屏上播放</button>
+      <p class="hint">提示：换片后全员会同步切换并从头开始；片源地址必须对方也能访问到。</p>
+
+      <div class="divider"><span>或试试</span></div>
+
+      <div class="presets">
+        <button class="preset" type="button" data-url="media/demo1.mp4" data-title="内置演示片 · 色彩测试（90 秒）">
+          <span class="p-thumb p1">▶</span>
+          <span class="p-meta"><b>内置演示片 · 色彩测试</b><i>90 秒 · 免流量 · 用来试功能</i></span>
+        </button>
+        <button class="preset" type="button" data-url="media/demo2.mp4" data-title="内置演示片 · 光影流动（40 秒）">
+          <span class="p-thumb p2">▶</span>
+          <span class="p-meta"><b>内置演示片 · 光影流动</b><i>40 秒 · 免流量</i></span>
+        </button>
+      </div>
+
+      <div class="divider"><span>本地文件同看</span></div>
+      <label class="file-drop" id="file-drop">
+        <input type="file" id="src-file" accept="video/*">
+        <b>📁 选择我电脑 / 手机里的视频</b>
+        <i>文件只在你本机读取，不会上传。大家一起点开同一部片子，进度依然同步。</i>
+      </label>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<script src="app.js"></script>
+</body>
+</html>
