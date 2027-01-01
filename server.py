@@ -87,6 +87,8 @@ def emby_proxy(base, path):
         return e.code, body
     except Exception as e:
         return 502, json.dumps({"error": "upstream: %s" % e}).encode()
+    if code == 200 and cacheable and b'"Playable": null' in body:
+        cacheable = False      # 还有没预检完的条目 → 不缓存，下次重新取（避免一直拿到「未知」状态）
     if code == 200 and cacheable:
         with _PROXY_LOCK:
             if len(_PROXY_CACHE) > 400:

@@ -965,9 +965,15 @@
       const hit = E.cache.get(ck);
       if (hit && Date.now() - hit.t < (opts.ttl || 60000)) return hit.d;
     }
+    // 列表里还有「可播性未知」（Playable undefined）的条目 → 不缓存，下次重新取（
+    // 因为 MediaHub 后台预检跑完后再请求就能拿到确定的 Playable，缓存了会一直显示旧状态）
+    const hasUnknownPlayable = (d) => !!(d && Array.isArray(d.Items) && /\/Items(\?|$)/.test(path) &&
+      d.Items.some(it => it && it.Id && it.Playable === undefined));
     const put = (d) => {
-      E.cache.set(ck, { t: Date.now(), d: d });
-      if (E.cache.size > 100) E.cache.delete(E.cache.keys().next().value);
+      if (!hasUnknownPlayable(d)) {
+        E.cache.set(ck, { t: Date.now(), d: d });
+        if (E.cache.size > 100) E.cache.delete(E.cache.keys().next().value);
+      }
       return d;
     };
     // 1) 走自己服务端的代理
@@ -1368,13 +1374,14 @@
 
   // ---- 首页「影视」区：往下滑看海报行（不用进房） ----
   let homeRowsTried = false;
+  let homeRetryTimer = null, homeRetries = 0;
   async function loadHomeRows() {
     if (homeRowsTried) return;
     homeRowsTried = true;
     const box = $('#home-rows');
     if (!box) return;
     const frag = document.createDocumentFragment();
-    let rows = 0;
+    let rows = 0, unknownSeen = false;
     try {
       try { await embyEnsure(); } catch (e) {}
       const views = await embyGet('/emby/UserViews', { ttl: 300000 });
@@ -1383,57 +1390,38 @@
       const k4 = all.filter(l => /^pyv:k4zone:/.test(l.Id || ''));
       const otherPy = all.filter(l => /^pyv:/.test(l.Id || '') && !/^pyv:k4zone:/.test(l.Id || ''));
       const rest = all.filter(l => !/^pyv:/.test(l.Id || ''));
-      // 轮转混排候选：4K专区 / 其它 py 源 / 其余库 各取几条。
-      // 只挑 4K专区 的话，它的 Playable 常是「未知/False」→ 整页一行都出不来
-      const cands = [];
-      const pools = [k4, otherPy, rest];
-      for (let k = 0; cands.length < 18; k++) {
-        let any = false;
-        for (const p of pools) { if (p[k]) { cands.push(p[k]); any = true; } }
-        if (!any) break;
-      }
-      const prio = (lib) => /^pyv:k4zone:/.test(lib.Id || '') ? 0 : (/^pyv:/.test(lib.Id || '') ? 1 : 2);
-      const fetchLib = async (lib) => {
+      const cands = k4.concat(otherPy, rest).slice(0, 12);
+      for (const lib of cands) {
+        if (rows >= 7) break;
+        let d;
         try {
-          const d = await embyGet('/emby/Users/u1/Items?ParentId=' + encodeURIComponent(lib.Id) + '&Recursive=true&StartIndex=0&Limit=16&Fields=Overview', { ttl: 120000 });
-          return { lib: lib, items: (d.Items || []) };
-        } catch (e) { return null; }
-      };
-      const got = [];
-      const draw = (accept, limit) => {
-        let n = 0;
-        for (const g of got) {
-          if (n >= limit) break;
-          if (g.drawn) continue;
-          const items = g.items.filter(it => it && accept(it)).slice(0, 14);
-          if (!items.length) continue;
-          const row = document.createElement('div'); row.className = 'home-row';
-          const t = document.createElement('div'); t.className = 'hr-title'; t.textContent = g.lib.Name || '片库';
-          const sc = document.createElement('div'); sc.className = 'hr-scroll';
-          items.forEach(it => sc.appendChild(makeCard(it)));
-          row.appendChild(t); row.appendChild(sc);
-          frag.appendChild(row);
-          g.drawn = true;
-          n++;
-        }
-        return n;
-      };
-      // 每个库要等宿主做可播预检（10s+）：3 路并发取、边取边画，最多等 25 秒
-      const t0 = Date.now();
-      for (let i = 0; i < cands.length && rows < 7 && Date.now() - t0 < 25000; i += 3) {
-        const batch = await Promise.all(cands.slice(i, i + 3).map(fetchLib));
-        for (const r of batch) if (r) got.push(r);
-        got.sort((a, b) => prio(a.lib) - prio(b.lib));
-        rows += draw(it => it.Playable === true, 7 - rows);
-      }
-      if (rows < 7) {
-        // 严格可播的不足 7 行（宿主预检没跑完 / 超时，Playable 是缺失而不是 false）→ 用「没被标播不了」的补足
-        rows += draw(it => it.Playable !== false, 7 - rows);
+          d = await embyGet('/emby/Users/u1/Items?ParentId=' + encodeURIComponent(lib.Id) + '&Recursive=true&StartIndex=0&Limit=16&Fields=Overview', { ttl: 120000 });
+        } catch (e) { continue; }
+        const allItems = d.Items || [];
+        if (allItems.some(it => it && it.Id && it.Playable === undefined)) unknownSeen = true;
+        const items = allItems.filter(it => it && it.Playable === true).slice(0, 14);
+        if (!items.length) continue;
+        const row = document.createElement('div'); row.className = 'home-row';
+        const t = document.createElement('div'); t.className = 'hr-title'; t.textContent = lib.Name || '片库';
+        const sc = document.createElement('div'); sc.className = 'hr-scroll';
+        items.forEach(it => sc.appendChild(makeCard(it)));
+        row.appendChild(t); row.appendChild(sc);
+        frag.appendChild(row);
+        rows++;
       }
     } catch (e) {}
     box.innerHTML = '';
-    if (rows) box.appendChild(frag);
-    else box.innerHTML = '<div class="home-row-empty">片库暂时连不上（或没有可播内容）—— 可点右上角「🔍 搜索」试试</div>';
+    if (rows) { box.appendChild(frag); return; }
+    // 全空：如果是「可播性还没验完」（刚重启，预检后台在跑）→ 每 4 秒自动重试，最多 8 次
+    if (unknownSeen && homeRetries < 8) {
+      homeRetries++;
+      box.innerHTML = '<div class="home-row-empty">正在验证片源能不能播…（' + homeRetries + '/8）</div>';
+      homeRowsTried = false;
+      clearTimeout(homeRetryTimer);
+      homeRetryTimer = setTimeout(() => { try { loadHomeRows(); } catch (e) {} }, 4000);
+      return;
+    }
+    box.innerHTML = '<div class="home-row-empty">片库暂时连不上（或没有可播内容）—— 可点右上角「🔍 搜索」试试</div>';
   }
   setTimeout(() => { try { loadHomeRows(); } catch (e) {} }, 300);
   const btnEmptySearch = $('#btn-empty-search');
