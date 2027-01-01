@@ -1398,7 +1398,13 @@
       const otherPy = all.filter(l => /^pyv:/.test(l.Id || '') && !/^pyv:k4zone:/.test(l.Id || ''));
       const rest = all.filter(l => !/^pyv:/.test(l.Id || '') && !/^lib:/.test(l.Id || ''));
       const bases = all.filter(l => /^lib:/.test(l.Id || ''));
-      const cands = k4.concat(otherPy, rest, bases).slice(0, 12);
+      // 交错混排（4K专区 / 其它 py / 免扫4K 各取一条轮着来）——某个源挂了不至于整页全灰
+      const inter = [];
+      const pools = [k4.slice(), otherPy.slice(), rest.slice()];
+      while (inter.length < 12 && pools.some(p => p.length)) {
+        for (const p of pools) { if (p.length && inter.length < 12) inter.push(p.shift()); }
+      }
+      const cands = inter.concat(bases).slice(0, 12);
       // 并行请求（串行 12 个库 × 每个等预检 10s = 页面卡在「正在加载」两分钟）
       const res = await Promise.all(cands.map(lib =>
         embyGet('/emby/Users/u1/Items?ParentId=' + encodeURIComponent(lib.Id) + '&Recursive=true&StartIndex=0&Limit=16&Fields=Overview', { ttl: 120000 })
