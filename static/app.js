@@ -1379,7 +1379,11 @@
       try { await embyEnsure(); } catch (e) {}
       const views = await embyGet('/emby/UserViews', { ttl: 300000 });
       const all = (views.Items || []).filter(x => x.CollectionType !== 'playlists' && x.CollectionType !== 'boxsets');
-      const cands = all.filter(l => /^pyv:/.test(l.Id || '')).concat(all.filter(l => !/^pyv:/.test(l.Id || ''))).slice(0, 10);
+      // 4K专区(可播率最高) 排最前，其余 py 源其次，最后其它库
+      const k4 = all.filter(l => /^pyv:k4zone:/.test(l.Id || ''));
+      const otherPy = all.filter(l => /^pyv:/.test(l.Id || '') && !/^pyv:k4zone:/.test(l.Id || ''));
+      const rest = all.filter(l => !/^pyv:/.test(l.Id || ''));
+      const cands = k4.concat(otherPy, rest).slice(0, 12);
       for (const lib of cands) {
         if (rows >= 7) break;
         let d;
