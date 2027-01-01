@@ -1323,8 +1323,11 @@
     }
   }
 
+  let epCtx = null;   // 当前剧集上下文 { name, eps:[...], idx }：给「上一集/下一集」用
+
   function onItemClick(it, btn) {
     if (it.Type === 'Series') { loadEpisodes(it); return; }
+    epCtx = null;
     embyPlay(it, '', btn);
   }
 
@@ -1345,6 +1348,7 @@
       grid.innerHTML = '';
       $('#emby-more-wrap').classList.add('hidden');
       if (!eps.length) { embySetStatus('这部剧暂时取不到剧集，换一部试试', true); return; }
+      epCtx = { name: item.Name, eps: eps, idx: -1 };
       eps.forEach((ep, i) => {
         const b = document.createElement('button');
         b.type = 'button'; b.className = 'ep-card';
@@ -1353,7 +1357,7 @@
         b.innerHTML = '<span class="ep-num">' + esc(num) + '</span>' +
           '<span class="ep-name">' + esc(ep.Name || ('第 ' + (i + 1) + ' 集')) + '</span>' +
           '<span class="ep-state">▶</span>';
-        b.addEventListener('click', () => embyPlay(ep, item.Name, b));
+        b.addEventListener('click', () => { if (epCtx) epCtx.idx = i; embyPlay(ep, item.Name, b); });
         grid.appendChild(b);
       });
       embySetStatus('《' + esc(item.Name) + '》共 <b>' + eps.length + '</b> 集 · 点一集开始看');
@@ -1658,6 +1662,18 @@
       case 'room': S.control = p.control; renderControl(); break;
     }
   }
+
+  // 原生播放器里的「上一集 / 下一集」按钮 → AndroidNative 调这个
+  window.__epStep = function (dir) {
+    if (!epCtx || !epCtx.eps || !epCtx.eps.length) { toast('当前不是剧集，没有上一集/下一集', 2000); return; }
+    let ni = (epCtx.idx < 0 ? 0 : epCtx.idx) + (dir > 0 ? 1 : -1);
+    if (ni < 0) { toast('已经是第一集了', 1800); return; }
+    if (ni >= epCtx.eps.length) { toast('已经是最后一集了', 1800); return; }
+    epCtx.idx = ni;
+    const ep = epCtx.eps[ni];
+    embyPlay(ep, epCtx.name, null);
+    toast('⏯ 切到 ' + (ep.Name || ('第 ' + (ni + 1) + ' 集')), 2000);
+  };
 
   // 调试句柄
   window.__wp = S;

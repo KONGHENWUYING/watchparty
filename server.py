@@ -801,6 +801,28 @@ def http_serve(conn, path):
         return
     ext = os.path.splitext(fp)[1].lower()
     ctype = MIME.get(ext, "application/octet-stream")
+    # index.html：给 app.js / style.css 自动带上 ?v=<mtime>（防 WebView/浏览器缓存旧版 JS）
+    if rel == "index.html":
+        try:
+            txt = open(fp, "r", encoding="utf-8").read()
+
+            def _ver(name):
+                p2 = os.path.join(STATIC, name)
+                try:
+                    return name + "?v=" + str(int(os.path.getmtime(p2)))
+                except Exception:
+                    return name
+
+            txt = txt.replace('src="app.js"', 'src="%s"' % _ver("app.js"))
+            txt = txt.replace('href="style.css"', 'href="%s"' % _ver("style.css"))
+            body = txt.encode("utf-8")
+            hdr = ("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
+                   "Content-Length: %d\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n" % len(body))
+            conn.sendall(hdr.encode("latin-1"))
+            conn.sendall(body)
+            return
+        except Exception:
+            pass
     size = os.path.getsize(fp)
     # Range 支持（视频拖动）
     rng = None

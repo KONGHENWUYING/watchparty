@@ -39,6 +39,8 @@ public class MainActivity extends Activity {
     private TextView rotBtn;
     private TextView chatBtn;
     private TextView decBtn;
+    private TextView prevBtn;
+    private TextView nextBtn;
     private ExoPlayer player;
 
     // 画面比例设置（模仿影视仓）：0=适应 1=裁剪 2=铺满
@@ -142,6 +144,18 @@ public class MainActivity extends Activity {
         updateResizeText();
         applyResize();
 
+        // 「⏮ 上集 / ⏭ 下集」按钮（剧集切换）
+        prevBtn = makeOverlayBtn("⏮ 上集", 290);
+        prevBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { evalJs("window.__epStep && window.__epStep(-1)"); }
+        });
+        root.addView(prevBtn, topRightParams(290));
+        nextBtn = makeOverlayBtn("⏭ 下集", 390);
+        nextBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { evalJs("window.__epStep && window.__epStep(1)"); }
+        });
+        root.addView(nextBtn, topRightParams(390));
+
         setContentView(root);
         if (savedInstanceState == null) web.loadUrl(START_URL);
 
@@ -163,12 +177,52 @@ public class MainActivity extends Activity {
         }
     };
 
-    /** 收起原生播放器，回到网页（播放继续，声音不断） */
+    /** 右上角的浮层按钮（半透明黑底白字） */
+    private TextView makeOverlayBtn(String text, int topMargin) {
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setTextSize(13f);
+        t.setTextColor(0xFFFFFFFF);
+        t.setBackgroundColor(0xB3000000);
+        t.setPadding(34, 18, 34, 18);
+        t.setVisibility(View.GONE);
+        return t;
+    }
+
+    private FrameLayout.LayoutParams topRightParams(int topMargin) {
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+        lp.gravity = Gravity.TOP | Gravity.END;
+        lp.setMargins(0, topMargin, 24, 0);
+        return lp;
+    }
+
+    private void evalJs(final String js) {
+        try { if (web != null) web.evaluateJavascript(js, null); } catch (Throwable t) { }
+    }
+
+    /** 收起原生播放器，回到网页（播放继续，声音不断）——并自动转回竖屏 */
     private void hidePlayerOverlay() {
         if (playerView != null) playerView.setVisibility(View.GONE);
         if (rotBtn != null) rotBtn.setVisibility(View.GONE);
         if (chatBtn != null) chatBtn.setVisibility(View.GONE);
         if (decBtn != null) decBtn.setVisibility(View.GONE);
+        if (prevBtn != null) prevBtn.setVisibility(View.GONE);
+        if (nextBtn != null) nextBtn.setVisibility(View.GONE);
+        try {
+            if (getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE) {
+                setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+            }
+        } catch (Throwable t) { }
+        if (rotBtn != null) rotBtn.setText("⤢ 横屏");
+    }
+
+    private void showOverlayButtons() {
+        if (rotBtn != null) rotBtn.setVisibility(View.VISIBLE);
+        if (chatBtn != null) chatBtn.setVisibility(View.VISIBLE);
+        if (decBtn != null) decBtn.setVisibility(View.VISIBLE);
+        if (prevBtn != null) prevBtn.setVisibility(View.VISIBLE);
+        if (nextBtn != null) nextBtn.setVisibility(View.VISIBLE);
     }
 
     /** 横屏/竖屏 切换（有些手机自动旋转是关的，给个按钮强制转） */
@@ -189,9 +243,7 @@ public class MainActivity extends Activity {
         lastError = "";
         buildAndPlay(lastNativeUrl, 0, true, 1f);
         playerView.setVisibility(View.VISIBLE);
-        if (rotBtn != null) rotBtn.setVisibility(View.VISIBLE);
-        if (chatBtn != null) chatBtn.setVisibility(View.VISIBLE);
-        if (decBtn != null) decBtn.setVisibility(View.VISIBLE);
+        showOverlayButtons();
     }
 
     /** 建 ExoPlayer 并播放（保留位置/速度） */
@@ -272,7 +324,22 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void seekTo(final double seconds) {
             ui.post(new Runnable() { public void run() {
-                if (player != null) player.seekTo(Math.max(0L, (long) (seconds * 1000)));
+                if (player == null) return;
+                boolean remuxStream = lastNativeUrl != null && !lastNativeUrl.contains("raw=1")
+                        && !lastNativeUrl.contains("m3u8");
+                if (remuxStream && seconds > 1.5) {
+                    // 转封装流不可随机 seek → 带 ss= 从目标位置重新转封装（1-3 秒起播）
+                    try {
+                        String base = lastNativeUrl.replaceAll("([?&])ss=[^&]*", "$1").replace("?&", "?").replaceAll("[?&]$", "");
+                        String u = base + (base.indexOf('?') >= 0 ? "&" : "?") + "ss=" + Math.round(seconds);
+                        boolean pw = player.getPlayWhenReady();
+                        float rt = player.getPlaybackSpeed();
+                        releasePlayer();
+                        buildAndPlay(u, 0, pw, rt);
+                    } catch (Throwable t) { }
+                } else {
+                    player.seekTo(Math.max(0L, (long) (seconds * 1000)));
+                }
             } });
         }
 
@@ -298,9 +365,7 @@ public class MainActivity extends Activity {
             ui.post(new Runnable() { public void run() {
                 if (player != null) {
                     playerView.setVisibility(View.VISIBLE);
-                    if (rotBtn != null) rotBtn.setVisibility(View.VISIBLE);
-                    if (chatBtn != null) chatBtn.setVisibility(View.VISIBLE);
-                    if (decBtn != null) decBtn.setVisibility(View.VISIBLE);
+                    showOverlayButtons();
                 }
             } });
         }
