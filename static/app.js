@@ -1036,12 +1036,20 @@
       const d = await embyGet('/emby/UserViews');
       const libs = (d.Items || []).filter(x => x.CollectionType !== 'playlists' && x.CollectionType !== 'boxsets');
       if (!libs.length) { embySetStatus('这台服务器没有可用的片库', true); return; }
+      // 排序：4K专区 → 其它 py 源 → 其它（免扫4K 等）→ MediaHub 基础库 lib:* 放最后（123pan 不稳，别优先显示）
+      const lrank = (l) => { const id = l.Id || '';
+        if (/^pyv:k4zone:/.test(id)) return 0;
+        if (/^pyv:/.test(id)) return 1;
+        if (/^lib:/.test(id)) return 3;
+        return 2; };
+      libs.sort((a, b) => lrank(a) - lrank(b));
       E.libs = libs;
       $('#emby-libs').classList.remove('hidden');
       renderLibs();
       embySetStatus('共 <b>' + libs.length + '</b> 个片库 · 点上面的胶囊切换（要搜片名请点右上角 🔍 搜索）');
       const want = LS.get('emby_lib', '');
-      const pick = libs.find(l => l.Id === want) || libs.find(l => /1080p|手机可播/.test(l.Name)) || libs[0];
+      const wantLib = libs.find(l => l.Id === want && !/^lib:/.test(l.Id || ''));
+      const pick = wantLib || libs[0];
       loadLib(pick.Id);
     } catch (e) {
       embySetStatus('连接失败：' + esc(e.message || e) + '<br>检查地址能不能打开，或稍后再试', true);
@@ -1093,13 +1101,10 @@
     const grid = $('#emby-grid');
     grid.style.display = '';
     if (!append) grid.innerHTML = '';
-    // 只显示「已确认能播」的（Playable === true）；不能播 / 还没验出来的都隐藏
-    const all = items || [];
-    const show = all.filter(it => it && it.Playable === true);
+    // 全显示：可播的排前面（服务端已排序），播不了的灰显（makeCard 会加 .off + 播不了角标）
+    const show = (items || []).filter(Boolean);
     if (!show.length && !append) {
-      const hid = all.length;
-      grid.innerHTML = '<div class="chat-empty" style="grid-column:1/-1">' +
-        (hid ? ('这一页 ' + hid + ' 部目前都播不了（已全部隐藏）— 换个片库或稍后再看') : '这里没有内容') + '</div>';
+      grid.innerHTML = '<div class="chat-empty" style="grid-column:1/-1">这里没有内容</div>';
       return;
     }
     show.forEach(it => grid.appendChild(makeCard(it)));
@@ -1114,8 +1119,12 @@
     try {
       const views = await embyGet('/emby/UserViews', { ttl: 300000 });
       const all = (views.Items || []).filter(x => x.CollectionType !== 'playlists' && x.CollectionType !== 'boxsets');
-      // 优先 py 源（4K专区 / 臻彩4K / 椰子4K —— 现在真能播的），其次其它库
-      const cands = all.filter(l => /^pyv:/.test(l.Id || '')).concat(all.filter(l => !/^pyv:/.test(l.Id || '')));
+      // 4K专区 → 其它 py 源 → 其它（免扫4K 等）→ MediaHub 基础库 lib:* 放最后（123pan 不稳）
+      const qk4 = all.filter(l => /^pyv:k4zone:/.test(l.Id || ''));
+      const qpy = all.filter(l => /^pyv:/.test(l.Id || '') && !/^pyv:k4zone:/.test(l.Id || ''));
+      const qrest = all.filter(l => !/^pyv:/.test(l.Id || '') && !/^lib:/.test(l.Id || ''));
+      const qbase = all.filter(l => /^lib:/.test(l.Id || ''));
+      const cands = qk4.concat(qpy, qrest, qbase);
       if (!cands.length) return;
       const tries = Math.min(cands.length, 12);
       for (let k = 0; k < tries; k++) {
@@ -1124,7 +1133,7 @@
         try {
           d = await embyGet('/emby/Users/u1/Items?ParentId=' + encodeURIComponent(lib.Id) + '&Recursive=true&StartIndex=0&Limit=14&Fields=Overview', { ttl: 60000 });
         } catch (e) { continue; }
-        const items = (d.Items || []).filter(it => it && it.Playable === true).slice(0, 10);
+        const items = (d.Items || []).slice(0, 10);   // 全显示，可播的排前，播不了灰显
         if (!items.length) continue;
         const row = $('#quick-row');
         row.innerHTML = '';
@@ -1155,9 +1164,10 @@
       E.items = d.Items || [];
       E.total = d.TotalRecordCount != null ? d.TotalRecordCount : E.items.length;
       renderItems(E.items, false);
-      const shownN = (E.items || []).filter(it => it && it.Playable === true).length;
-      const hidN = (E.items || []).length - shownN;
-      embySetStatus('《' + esc(lib.Name || id) + '》共 <b>' + E.total + '</b> 部' + (hidN ? ('（本页 ' + hidN + ' 部不能播，已隐藏）') : '') + ' · 点海报选片');
+      const okN = (E.items || []).filter(it => it && it.Playable === true).length;
+      embySetStatus('《' + esc(lib.Name || id) + '》共 <b>' + E.total + '</b> 部'
+        + (okN ? (' · 本页可播 <b style="color:#7ee0a0">' + okN + '</b> 部（排最前）') : '')
+        + ' · 灰色 = 播不了 · 点海报选片');
       $('#emby-more-wrap').classList.toggle('hidden', E.items.length >= E.total);
     } catch (e) {
       embySetStatus('读取片库失败：' + esc(e.message || e), true);
@@ -1373,55 +1383,64 @@
   });
 
   // ---- 首页「影视」区：往下滑看海报行（不用进房） ----
-  let homeRowsTried = false;
-  let homeRetryTimer = null, homeRetries = 0;
+  let homeRowsTried = false, homeRetryTimer = null, homeRetries = 0, homePasses = 0;
   async function loadHomeRows() {
     if (homeRowsTried) return;
     homeRowsTried = true;
     const box = $('#home-rows');
     if (!box) return;
-    const frag = document.createDocumentFragment();
-    let rows = 0, unknownSeen = false;
     try {
       try { await embyEnsure(); } catch (e) {}
       const views = await embyGet('/emby/UserViews', { ttl: 300000 });
       const all = (views.Items || []).filter(x => x.CollectionType !== 'playlists' && x.CollectionType !== 'boxsets');
-      // 4K专区(可播率最高) 排最前，其余 py 源其次，最后其它库
+      // 排序：4K专区 → 其它 py 源 → 其它（免扫4K 等）→ MediaHub 基础库 lib:*（123pan 常 403，放最后）
       const k4 = all.filter(l => /^pyv:k4zone:/.test(l.Id || ''));
       const otherPy = all.filter(l => /^pyv:/.test(l.Id || '') && !/^pyv:k4zone:/.test(l.Id || ''));
-      const rest = all.filter(l => !/^pyv:/.test(l.Id || ''));
-      const cands = k4.concat(otherPy, rest).slice(0, 12);
-      for (const lib of cands) {
-        if (rows >= 7) break;
-        let d;
-        try {
-          d = await embyGet('/emby/Users/u1/Items?ParentId=' + encodeURIComponent(lib.Id) + '&Recursive=true&StartIndex=0&Limit=16&Fields=Overview', { ttl: 120000 });
-        } catch (e) { continue; }
-        const allItems = d.Items || [];
+      const rest = all.filter(l => !/^pyv:/.test(l.Id || '') && !/^lib:/.test(l.Id || ''));
+      const bases = all.filter(l => /^lib:/.test(l.Id || ''));
+      const cands = k4.concat(otherPy, rest, bases).slice(0, 12);
+      // 并行请求（串行 12 个库 × 每个等预检 10s = 页面卡在「正在加载」两分钟）
+      const res = await Promise.all(cands.map(lib =>
+        embyGet('/emby/Users/u1/Items?ParentId=' + encodeURIComponent(lib.Id) + '&Recursive=true&StartIndex=0&Limit=16&Fields=Overview', { ttl: 120000 })
+          .then(d => ({ lib, d })).catch(() => null)));
+      box.innerHTML = '';
+      let rows = 0, unknownSeen = false;
+      for (const r of res) {
+        if (!r || !r.d) continue;
+        const allItems = r.d.Items || [];
         if (allItems.some(it => it && it.Id && it.Playable === undefined)) unknownSeen = true;
-        const items = allItems.filter(it => it && it.Playable === true).slice(0, 14);
+        const items = allItems.slice(0, 14);   // 全显示（服务端已把可播的排前面，播不了的灰显）
         if (!items.length) continue;
         const row = document.createElement('div'); row.className = 'home-row';
-        const t = document.createElement('div'); t.className = 'hr-title'; t.textContent = lib.Name || '片库';
+        const t = document.createElement('div'); t.className = 'hr-title'; t.textContent = r.lib.Name || '片库';
         const sc = document.createElement('div'); sc.className = 'hr-scroll';
         items.forEach(it => sc.appendChild(makeCard(it)));
         row.appendChild(t); row.appendChild(sc);
-        frag.appendChild(row);
+        box.appendChild(row);
         rows++;
+        if (rows >= 7) break;
       }
-    } catch (e) {}
-    box.innerHTML = '';
-    if (rows) { box.appendChild(frag); return; }
-    // 全空：如果是「可播性还没验完」（刚重启，预检后台在跑）→ 每 4 秒自动重试，最多 8 次
-    if (unknownSeen && homeRetries < 8) {
-      homeRetries++;
-      box.innerHTML = '<div class="home-row-empty">正在验证片源能不能播…（' + homeRetries + '/8）</div>';
-      homeRowsTried = false;
-      clearTimeout(homeRetryTimer);
-      homeRetryTimer = setTimeout(() => { try { loadHomeRows(); } catch (e) {} }, 4000);
-      return;
+      if (rows) {
+        // 预检可能还没跑完（可播的会慢慢补上并排到前面）→ 隔 8 秒再刷一轮，最多 3 轮
+        if (homePasses < 3) {
+          homePasses++; homeRowsTried = false;
+          clearTimeout(homeRetryTimer);
+          homeRetryTimer = setTimeout(() => { try { loadHomeRows(); } catch (e) {} }, 8000);
+        }
+        return;
+      }
+      if (unknownSeen && homeRetries < 6) {
+        homeRetries++;
+        box.innerHTML = '<div class="home-row-empty">正在验证片源能不能播…（' + homeRetries + '/6）</div>';
+        homeRowsTried = false;
+        clearTimeout(homeRetryTimer);
+        homeRetryTimer = setTimeout(() => { try { loadHomeRows(); } catch (e) {} }, 4000);
+        return;
+      }
+      box.innerHTML = '<div class="home-row-empty">片库暂时连不上（或没有可播内容）—— 可点右上角「🔍 搜索」试试</div>';
+    } catch (e) {
+      box.innerHTML = '<div class="home-row-empty">片库暂时连不上 —— 可点右上角「🔍 搜索」试试</div>';
     }
-    box.innerHTML = '<div class="home-row-empty">片库暂时连不上（或没有可播内容）—— 可点右上角「🔍 搜索」试试</div>';
   }
   setTimeout(() => { try { loadHomeRows(); } catch (e) {} }, 300);
   const btnEmptySearch = $('#btn-empty-search');
