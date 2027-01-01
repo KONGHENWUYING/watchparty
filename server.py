@@ -73,7 +73,9 @@ def emby_proxy(base, path):
             hit = _PROXY_CACHE.get(key)
             if hit and time.time() - hit[0] < _PROXY_TTL:
                 return 200, hit[1]
-    req = urllib.request.Request(base + path, headers={
+    # 中文搜索词等非 ASCII 必须先 percent-encode（否则 urllib 报 ascii codec 错 → 502）
+    _qpath = urllib.parse.quote(path, safe="/:?&=%+,;@~*()!'$#[]")
+    req = urllib.request.Request(base + _qpath, headers={
         "User-Agent": "WatchParty/1.0",
         "Accept": "application/json",
     })

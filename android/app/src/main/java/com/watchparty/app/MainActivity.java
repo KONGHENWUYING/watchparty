@@ -1,6 +1,8 @@
 package com.watchparty.app;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.DialogInterface;
 import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
 import android.os.Bundle;
@@ -18,6 +20,7 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.PlaybackException;
@@ -41,6 +44,8 @@ public class MainActivity extends Activity {
     private TextView decBtn;
     private TextView prevBtn;
     private TextView nextBtn;
+    private TextView epBtn;
+    private long lastBackAt = 0;
     private ExoPlayer player;
 
     // 画面比例设置（模仿影视仓）：0=适应 1=裁剪 2=铺满
@@ -87,6 +92,8 @@ public class MainActivity extends Activity {
         playerView.setVisibility(View.GONE);
         playerView.setUseController(true);
         playerView.setKeepScreenOn(true);
+        // 用 TextureView：SurfaceView 在横竖屏切换/尺寸变化时会黑屏（只有声音）
+        try { playerView.setSurfaceType(PlayerView.SURFACE_TYPE_TEXTURE_VIEW); } catch (Throwable t) { }
         root.addView(playerView, new FrameLayout.LayoutParams(-1, -1));
 
         // 横屏/竖屏 切换按钮（原生播放器显示时出现）
@@ -156,6 +163,13 @@ public class MainActivity extends Activity {
         });
         root.addView(nextBtn, topRightParams(390));
 
+        // 「☰ 选集」：网页里把当前剧集的集数列表传过来 → 原生弹窗选
+        epBtn = makeOverlayBtn("☰ 选集", 490);
+        epBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { evalJs("window.__openEpisodes && window.__openEpisodes()"); }
+        });
+        root.addView(epBtn, topRightParams(490));
+
         setContentView(root);
         if (savedInstanceState == null) web.loadUrl(START_URL);
 
@@ -209,6 +223,7 @@ public class MainActivity extends Activity {
         if (decBtn != null) decBtn.setVisibility(View.GONE);
         if (prevBtn != null) prevBtn.setVisibility(View.GONE);
         if (nextBtn != null) nextBtn.setVisibility(View.GONE);
+        if (epBtn != null) epBtn.setVisibility(View.GONE);
         try {
             if (getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE) {
                 setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
@@ -223,6 +238,7 @@ public class MainActivity extends Activity {
         if (decBtn != null) decBtn.setVisibility(View.VISIBLE);
         if (prevBtn != null) prevBtn.setVisibility(View.VISIBLE);
         if (nextBtn != null) nextBtn.setVisibility(View.VISIBLE);
+        if (epBtn != null) epBtn.setVisibility(View.VISIBLE);
     }
 
     /** 横屏/竖屏 切换（有些手机自动旋转是关的，给个按钮强制转） */
@@ -379,6 +395,25 @@ public class MainActivity extends Activity {
         public int getResize() { return resizeMode; }
 
         @JavascriptInterface
+        public void showEpisodes(final String names) {
+            ui.post(new Runnable() { public void run() {
+                try {
+                    if (names == null || names.isEmpty()) return;
+                    final String[] arr = names.split("\n");
+                    new AlertDialog.Builder(MainActivity.this)
+                            .setTitle("选集（共 " + arr.length + " 集）")
+                            .setItems(arr, new DialogInterface.OnClickListener() {
+                                @Override public void onClick(DialogInterface d, int which) {
+                                    evalJs("window.__epPick && window.__epPick(" + which + ")");
+                                }
+                            })
+                            .setNegativeButton("取消", null)
+                            .show();
+                } catch (Throwable t) { }
+            } });
+        }
+
+        @JavascriptInterface
         public String getState() {
             String err = lastError == null ? "" : lastError.replace("\\", "\\\\").replace("\"", "'");
             return "{\"playing\":" + stPlaying
@@ -404,29 +439,27 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        // 手势返回也走这里（Android 10+ 的手势导航不一定触发 onKeyDown）
+        // 1) 播放器开着 → 先收起回网页（不退出）
         if (playerView != null && playerView.getVisibility() == View.VISIBLE) {
-            hidePlayerOverlay();      // 先收起播放器回网页（继续放）
+            hidePlayerOverlay();
             return;
         }
-        if (web != null && web.canGoBack()) {
-            web.goBack();
+        // 2) 其余交给网页：关弹窗 / 从房间回首页（网页里 window.__onNativeBack）
+        long now = System.currentTimeMillis();
+        if (now - lastBackAt < 2000) {   // 2 秒内再按一次 → 退出 App
+            super.onBackPressed();
             return;
         }
-        super.onBackPressed();
+        lastBackAt = now;
+        evalJs("window.__onNativeBack && window.__onNativeBack()");
+        Toast.makeText(this, "再按一次返回退出", Toast.LENGTH_SHORT).show();
     }
 
     @Override
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         if (keyCode == KeyEvent.KEYCODE_BACK) {
-            if (playerView != null && playerView.getVisibility() == View.VISIBLE) {
-                hidePlayerOverlay();
-                return true;
-            }
-            if (web != null && web.canGoBack()) {
-                web.goBack();
-                return true;
-            }
+            onBackPressed();
+            return true;
         }
         return super.onKeyDown(keyCode, event);
     }

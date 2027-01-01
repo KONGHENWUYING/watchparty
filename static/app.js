@@ -1292,7 +1292,8 @@
     const grid = $('#search-grid');
     const st = $('#search-status');
     grid.innerHTML = '';
-    const all = SE.items || [];
+    let all = (SE.items || []).slice();
+    all.sort((a, b) => (isOkItem(b) ? 1 : 0) - (isOkItem(a) ? 1 : 0));
     const okN = all.filter(it => isOkItem(it)).length;
     st.classList.remove('err');
     if (!all.length) {
@@ -1322,6 +1323,15 @@
       SE.items = d.Items || [];
       SE.total = d.TotalRecordCount != null ? d.TotalRecordCount : SE.items.length;
       drawSearch();
+      // 冷启动：可播性还在验证（全是 unknown）→ 每 5 秒自动重搜一次，最多 8 次
+      const unk = SE.items.some(it => it && it.Playable === undefined);
+      const okN0 = SE.items.filter(isOkItem).length;
+      SE.retry = SE.retry || 0;
+      if (unk && okN0 === 0 && SE.retry < 8) {
+        SE.retry++;
+        st.innerHTML = '搜索到 <b>' + SE.total + '</b> 个结果 · 正在验证可播性…（' + SE.retry + '/8）';
+        setTimeout(() => { if (SE.q === q) { SE.retry++; runSearch(q, true); } }, 5000);
+      }
     } catch (e) {
       st.classList.add('err');
       st.textContent = '搜索失败：' + (e.message || e);
@@ -1489,30 +1499,54 @@
   }
   Array.from(document.querySelectorAll('.cr-tab')).forEach(t => t.addEventListener('click', () => crTab(t.dataset.crTab)));
 
-  let crSearchTimer = null;
-  async function crSearch() {
+  let crSearchTimer = null, crRetry = 0;
+  async function crSearch(isRetry) {
     const q = ($('#cr-q').value || '').trim();
     if (!q) return;
     const box = $('#cr-results');
-    box.innerHTML = '<div class="cr-picked">搜索中…（全库搜索，可能要 10–40 秒）</div>';
+    if (!isRetry) { crRetry = 0; box.innerHTML = '<div class="cr-picked">搜索中…（全库搜索 + 验证可播性，可能要 10–40 秒）</div>'; }
     try {
       const d = await embyGet('/emby/Users/u1/Items?Recursive=true&SearchTerm=' + encodeURIComponent(q) + '&Limit=20', { ttl: 15000 });
-      const its = (d.Items || []).filter(it => it && !(it.Playable === false));
+      const all = (d.Items || []).filter(it => it && !(it.Playable === false && !isOkItem(it)));
+      all.sort((a, b) => (isOkItem(b) ? 1 : 0) - (isOkItem(a) ? 1 : 0));
+      const okN = all.filter(isOkItem).length;
+      const unknown = (d.Items || []).some(it => it && it.Playable === undefined);
       box.innerHTML = '';
-      if (!its.length) { box.innerHTML = '<div class="cr-picked">没搜到可播的「' + esc(q) + '」</div>'; return; }
-      its.slice(0, 12).forEach(it => {
-        const b = document.createElement('button');
-        b.type = 'button'; b.className = 'cr-res';
-        b.innerHTML = '<b>' + esc(clip(it.Name || '未命名', 30)) + '</b><i>' + (it.Type === 'Series' ? '剧集' : '影片') + '</i>';
-        b.addEventListener('click', () => {
-          crPick = it; pendingCreateUrl = null;
-          Array.from(box.children).forEach(c => c.classList.remove('on'));
-          b.classList.add('on');
-          $('#cr-picked').classList.remove('hidden');
-          $('#cr-picked').textContent = '已选：《' + (it.Name || '') + '》';
+      if (!all.length) {
+        box.innerHTML = '<div class="cr-picked">没搜到「' + esc(q) + '」' + (unknown ? '（还在验证可播性，稍等…）' : '') + '</div>';
+      } else {
+        all.slice(0, 18).forEach(it => {
+          const b = document.createElement('button');
+          b.type = 'button'; b.className = 'ci' + ((it.Playable === false && !isOkItem(it)) ? ' off' : '');
+          const badge = it.Type === 'Series' ? '剧集' : (it.Type === 'Episode' ? '单集' : '');
+          b.innerHTML =
+            '<span class="ci-poster"><span class="ci-ph">🎞️</span>' +
+            (badge ? '<span class="ci-badge">' + badge + '</span>' : '') +
+            ((it.Playable === false && !isOkItem(it)) ? '<span class="ci-off-tag">✕ 播不了</span>' : '') + '</span>' +
+            '<span class="ci-name">' + esc(clip(it.Name || '未命名', 26)) + '</span>';
+          const img = document.createElement('img');
+          img.loading = 'lazy'; img.alt = ''; img.src = posterUrl(it.Id);
+          img.onerror = () => { try { img.remove(); } catch (e) {} };
+          b.querySelector('.ci-poster').prepend(img);
+          b.addEventListener('click', () => {
+            crPick = it; pendingCreateUrl = null;
+            Array.from(box.children).forEach(c => c.classList.remove('on'));
+            b.classList.add('on');
+            $('#cr-picked').classList.remove('hidden');
+            $('#cr-picked').textContent = '已选：《' + (it.Name || '') + '》';
+          });
+          box.appendChild(b);
         });
-        box.appendChild(b);
-      });
+        if (!isRetry && okN === 0 && unknown && crRetry < 8) {
+          crRetry++;
+          const hint = document.createElement('div');
+          hint.className = 'cr-picked';
+          hint.style.gridColumn = '1/-1';
+          hint.textContent = '正在验证哪些能播…（' + crRetry + '/8）—— 可播的会自动排到前面';
+          box.appendChild(hint);
+          setTimeout(() => { if (($('#cr-q') || {}).value === q) crSearch(true); }, 5000);
+        }
+      }
     } catch (e) {
       box.innerHTML = '<div class="cr-picked">搜索失败：' + esc(e.message || e) + '</div>';
     }
@@ -1760,6 +1794,27 @@
   }
 
   // 原生播放器里的「上一集 / 下一集」按钮 → AndroidNative 调这个
+  // 「☰ 选集」：把当前剧集的集数列表交给原生弹窗（AlertDialog）
+  window.__openEpisodes = function () {
+    if (!epCtx || !epCtx.eps || !epCtx.eps.length) { toast('当前不是剧集，没有选集', 2000); return; }
+    const names = epCtx.eps.map((e, i) => (e.Name || ('第 ' + (i + 1) + ' 集'))).join('\n');
+    try { AndroidNative.showEpisodes(names); } catch (e) {}
+  };
+  window.__epPick = function (i) {
+    if (!epCtx || !epCtx.eps || !epCtx.eps[i]) return;
+    epCtx.idx = i;
+    const ep = epCtx.eps[i];
+    embyPlay(ep, epCtx.name, null);
+    toast('⏯ 切到 ' + (ep.Name || ('第 ' + (i + 1) + ' 集')), 2000);
+  };
+  // 安卓返回键（非播放器时）→ 先关弹窗，再回首页；都没有则由 App 提示「再按一次退出」
+  window.__onNativeBack = function () {
+    const hidden = (sel) => { const el = document.querySelector(sel); return !el || el.classList.contains('hidden'); };
+    if (!hidden('#create-modal')) { crClose(); return; }
+    if (!hidden('#search-modal')) { closeSearch(); return; }
+    if (!hidden('#source-modal')) { closeSource(); return; }
+    if (!hidden('#room')) { const b = $('#btn-home'); if (b) b.click(); return; }
+  };
   window.__epStep = function (dir) {
     if (!epCtx || !epCtx.eps || !epCtx.eps.length) { toast('当前不是剧集，没有上一集/下一集', 2000); return; }
     let ni = (epCtx.idx < 0 ? 0 : epCtx.idx) + (dir > 0 ? 1 : -1);
