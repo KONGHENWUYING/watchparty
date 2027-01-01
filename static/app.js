@@ -375,9 +375,10 @@
 
     const url = video.url;
     if (NATIVE) {
-      // 原生 ExoPlayer：直接放原始流（MKV/HEVC 都行），加 raw=1 让服务端别做转封装
+      // 原生 ExoPlayer：mp4 走 raw=1 直通（原画质）；
+      // MKV 走服务端转封装（视频 copy + 音频 AAC）——否则 TrueHD/DTS 音轨 ExoPlayer 放不出声
       let nurl = url.charAt(0) === '/' ? (location.origin + url) : url;
-      nurl += (nurl.indexOf('?') >= 0 ? '&' : '?') + 'raw=1';
+      if (video.kind !== 'mkv') nurl += (nurl.indexOf('?') >= 0 ? '&' : '?') + 'raw=1';
       window.__npSrc = url;
       try { window.AndroidNative.play(nurl, video.title || ''); } catch (e) {}
       v.classList.add('has-src');
@@ -1399,7 +1400,8 @@
         vkind = isM3U8 ? 'hls' : 'auto';
       } else {
         vurl = '/stream?i=' + encodeURIComponent(item.Id) + (isM3U8 ? '&c=m3u8' : '');
-        vkind = isM3U8 ? 'hls' : 'auto';
+        // APK 里 MKV 走服务端转封装（音频转 AAC 才有声音）；标成 kind='mkv'
+        vkind = isM3U8 ? 'hls' : (mkv ? 'mkv' : 'auto');
       }
       if (!S.joined) {
         // 从首页直接选片：记下这部片，自动进房，进房成功后马上开播
