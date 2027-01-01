@@ -1426,9 +1426,9 @@
         got.sort((a, b) => prio(a.lib) - prio(b.lib));
         rows += draw(it => it.Playable === true, 7 - rows);
       }
-      if (!rows) {
-        // 所有候选都还没被预检过（Playable 缺失）→ 退一步：没被标「播不了」的先显示
-        rows += draw(it => it.Playable !== false, 7);
+      if (rows < 7) {
+        // 严格可播的不足 7 行（宿主预检没跑完 / 超时，Playable 是缺失而不是 false）→ 用「没被标播不了」的补足
+        rows += draw(it => it.Playable !== false, 7 - rows);
       }
     } catch (e) {}
     box.innerHTML = '';
