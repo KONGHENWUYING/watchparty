@@ -99,6 +99,7 @@
 
   $('#btn-home').addEventListener('click', () => {
     S.left = true;
+    pendingVideo = null;
     stopLocal();
     if (S.ws) { try { S.ws.close(); } catch (e) {} }
     clearTimeout(S.retryTimer);
@@ -231,6 +232,12 @@
       applyPlay(true);
     }
     updateEmptyState();
+    // 从首页直接选片进来的：进房后自动开播
+    if (pendingVideo) {
+      const pv = pendingVideo; pendingVideo = null;
+      send({ t: 'video', video: pv });
+      toast('已进入房间，开始播放 🎬', 2600);
+    }
   }
 
   function onMembers(list) {
@@ -1169,6 +1176,7 @@
 
   // ------------------------------------------------------------------ 搜索（独立弹窗，不再和选片源混在一起）
   const SE = { q: '', items: [], total: 0, limit: 30, loading: false };
+  let pendingVideo = null;   // 首页直接选片时：先记下，进房后马上开播
 
   function openSearch() {
     $('#search-modal').classList.remove('hidden');
@@ -1318,6 +1326,14 @@
         vurl = '/stream?i=' + encodeURIComponent(item.Id) + (isM3U8 ? '&c=m3u8' : '');
         vkind = isM3U8 ? 'hls' : 'auto';
       }
+      if (!S.joined) {
+        // 从首页直接选片：记下这部片，自动进房，进房成功后马上开播
+        pendingVideo = { url: vurl, title: title.slice(0, 110), kind: vkind };
+        closeSource();
+        closeSearch();
+        enterRoom();
+        return;
+      }
       send({ t: 'video', video: { url: vurl, title: title.slice(0, 110), kind: vkind } });
       closeSource();
       closeSearch();
@@ -1341,6 +1357,10 @@
   $('#btn-emby-more').addEventListener('click', embyMore);
   // 独立搜索弹窗
   $('#btn-search').addEventListener('click', openSearch);
+  const lndSearch = $('#landing-search');
+  if (lndSearch) lndSearch.addEventListener('click', openSearch);
+  const lndSource = $('#landing-source');
+  if (lndSource) lndSource.addEventListener('click', openSource);
   const btnEmptySearch = $('#btn-empty-search');
   if (btnEmptySearch) btnEmptySearch.addEventListener('click', openSearch);
   $('#btn-close-search').addEventListener('click', closeSearch);

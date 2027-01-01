@@ -503,3 +503,7 @@ input{font-family:inherit}
 #search-modal .emby-status{margin:2px 2px 10px}
 #search-grid{min-height:120px}
 #search-status b{color:#ffb25e}
+
+/* 首页顶部：直接搜片 / 浏览片库（不用先进房间） */
+.landing-actions{display:flex;gap:8px;width:100%;margin:2px 0 4px}
+.landing-actions .btn{flex:1;justify-content:center;padding:11px 12px;font-size:14px}
