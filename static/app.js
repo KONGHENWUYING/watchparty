@@ -32,6 +32,48 @@
 
   const PREVIEW = /\.minis\.localhost$/.test(location.hostname);
 
+  // ------------------------------------------------------------------ Android 原生播放器桥
+  // APK 里（MainActivity + ExoPlayer）提供 window.AndroidNative；有它就用原生播放器播（MKV / HEVC 都能解）
+  const NATIVE = !!(window.AndroidNative && typeof window.AndroidNative.play === 'function');
+  const nativeShim = NATIVE ? (function () {
+    const L = {};
+    const st = { playing: false, ready: false, time: 0, dur: NaN, rate: 1 };
+    let prevPlaying = false, prevReady = false;
+    const shim = {
+      addEventListener(ev, fn) { (L[ev] = L[ev] || []).push(fn); },
+      _fire(ev) { (L[ev] || []).forEach(function (f) { try { f(); } catch (e) {} }); },
+      get currentTime() { return st.time; },
+      set currentTime(t) { st.time = +t || 0; try { AndroidNative.seekTo(st.time); } catch (e) {} },
+      get paused() { return !st.playing; },
+      get readyState() { return st.ready ? 4 : 0; },
+      get seeking() { return false; },
+      get ended() { return false; },
+      get duration() { return st.dur; },
+      get playbackRate() { return st.rate; },
+      set playbackRate(r) { st.rate = +r || 1; try { AndroidNative.setRate(st.rate); } catch (e) {} },
+      get error() { return null; },
+      play() { try { AndroidNative.resume(); } catch (e) {} return Promise.resolve(); },
+      pause() { try { AndroidNative.pause(); } catch (e) {} },
+      getAttribute(k) { return k === 'src' ? (window.__npSrc || '') : null; },
+      _st: st
+    };
+    setInterval(function () {
+      let s = null;
+      try { s = JSON.parse(AndroidNative.getState()); } catch (e) { return; }
+      if (!s) return;
+      st.time = +s.time || 0;
+      st.dur = s.duration > 0 ? +s.duration : NaN;
+      st.ready = !!s.ready;
+      st.rate = (window.__wp && window.__wp.play && window.__wp.play.rate) || 1;
+      if (st.ready !== prevReady) { prevReady = st.ready; if (st.ready) { shim._fire('loadedmetadata'); shim._fire('canplay'); } }
+      if (!!s.playing !== prevPlaying) {
+        prevPlaying = !!s.playing;
+        if (s.playing) { shim._fire('playing'); shim._fire('play'); } else { shim._fire('pause'); }
+      }
+    }, 300);
+    return shim;
+  })() : null;
+
   const EMOJIS = ['😀','😂','🤣','😊','😍','😘','🤩','😎','🤔','😅','😭','😱','🥹','😡','🤯','🥳','😴','🤗','🙄','😏',
     '❤️','💔','🔥','✨','🎉','👍','👎','👏','🙏','💪','🍿','🍺','🎬','😋','🤤','👀','💀','🤡','🐶','🐱',
     '🌹','🍀','⚡','🌈','💯','🎊','🎁','😇','😜','🫠'];
@@ -100,6 +142,7 @@
   $('#btn-home').addEventListener('click', () => {
     S.left = true;
     pendingVideo = null;
+    if (NATIVE) { try { AndroidNative.stop(); } catch (e) {} }
     stopLocal();
     if (S.ws) { try { S.ws.close(); } catch (e) {} }
     clearTimeout(S.retryTimer);
@@ -325,6 +368,15 @@
     }
 
     const url = video.url;
+    if (NATIVE) {
+      // 原生 ExoPlayer：直接放原始流（MKV/HEVC 都行），加 raw=1 让服务端别做转封装
+      let nurl = url.charAt(0) === '/' ? (location.origin + url) : url;
+      nurl += (nurl.indexOf('?') >= 0 ? '&' : '?') + 'raw=1';
+      window.__npSrc = url;
+      try { window.AndroidNative.play(nurl, video.title || ''); } catch (e) {}
+      v.classList.add('has-src');
+      return;
+    }
     const wantHls = video.kind === 'hls' || /\.m3u8(\?|$)/i.test(url) || /[?&]c=m3u8(\b|&|$)/i.test(url);
     if (wantHls) {
       loadHls(url);
@@ -434,7 +486,7 @@
   }
 
   // ------------------------------------------------------------------ 播放同步
-  const videoEl = $('#video');
+  const videoEl = NATIVE ? nativeShim : $('#video');
 
   videoEl.addEventListener('loadedmetadata', () => {
     S.loaded = true;

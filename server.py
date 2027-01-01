@@ -259,7 +259,9 @@ def stream_one(conn, path, headers):
             looks_m3u8 = True
 
     # MKV（EBML 头）→ 浏览器解不了容器；有 ffmpeg 就现场换封装成 fMP4 再给浏览器
-    if (not looks_m3u8) and peek[:4] == _MKV_MAGIC and _FFMPEG:
+    # raw=1 → 原生播放器（ExoPlayer）直接拿原始流，跳过转封装
+    _raw = (q.get("raw") or [""])[0] == "1"
+    if (not looks_m3u8) and peek[:4] == _MKV_MAGIC and _FFMPEG and not _raw:
         try: resp.close()
         except Exception: pass
         _stream_remux(conn, base_url, q)
