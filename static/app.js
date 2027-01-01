@@ -1411,16 +1411,23 @@
           .then(d => ({ lib, d })).catch(() => null)));
       box.innerHTML = '';
       let rows = 0, unknownSeen = false;
+      // 行排序：有可播条目的行排最前（按可播数降序）；整行都播不了的排后面
+      const rowData = [];
       for (const r of res) {
         if (!r || !r.d) continue;
         const allItems = r.d.Items || [];
         if (allItems.some(it => it && it.Id && it.Playable === undefined)) unknownSeen = true;
-        const items = allItems.slice(0, 14);   // 全显示（服务端已把可播的排前面，播不了的灰显）
+        // 行内：可播的排前面（稳定排序），其余保持原顺序
+        const items = allItems.slice().sort((a, b) => ((b && b.Playable === true) ? 1 : 0) - ((a && a.Playable === true) ? 1 : 0)).slice(0, 14);
         if (!items.length) continue;
+        rowData.push({ lib: r.lib, items, ok: items.filter(it => it && it.Playable === true).length });
+      }
+      rowData.sort((a, b) => b.ok - a.ok);
+      for (const rd of rowData) {
         const row = document.createElement('div'); row.className = 'home-row';
-        const t = document.createElement('div'); t.className = 'hr-title'; t.textContent = r.lib.Name || '片库';
+        const t = document.createElement('div'); t.className = 'hr-title'; t.textContent = rd.lib.Name || '片库';
         const sc = document.createElement('div'); sc.className = 'hr-scroll';
-        items.forEach(it => sc.appendChild(makeCard(it)));
+        rd.items.forEach(it => sc.appendChild(makeCard(it)));
         row.appendChild(t); row.appendChild(sc);
         box.appendChild(row);
         rows++;
