@@ -22,6 +22,10 @@ import android.widget.FrameLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import com.chaquo.python.PyObject;
+import com.chaquo.python.Python;
+import com.chaquo.python.android.AndroidPlatform;
+
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
@@ -87,6 +91,11 @@ public class MainActivity extends Activity {
         web.setWebViewClient(new WebViewClient());
         web.setBackgroundColor(0xFF0A0C12);
         web.addJavascriptInterface(new Bridge(), "AndroidNative");
+        web.addJavascriptInterface(new PySrcBridge(), "PySrc");
+        // 启动 APK 内置的 Python 运行时（py 爬虫在手机上跑，和影视仓同环境）
+        try {
+            if (!Python.isStarted()) Python.start(new AndroidPlatform(this));
+        } catch (Throwable t) { /* 启动失败就只用服务器源 */ }
         root.addView(web, new FrameLayout.LayoutParams(-1, -1));
 
         playerView = new PlayerView(this);
@@ -324,6 +333,27 @@ public class MainActivity extends Activity {
         try { getPreferences(MODE_PRIVATE).edit().putInt("resizeMode", resizeMode).apply(); } catch (Throwable t) { }
         updateResizeText();
         applyResize();
+    }
+
+    /** 网页 JS 调用的桥：window.PySrc.* —— 调 APK 内置的 py 源（junso 盘搜免登 / pomo 4K原盘） */
+    private class PySrcBridge {
+        @JavascriptInterface public String ping() { return callPy("ping"); }
+        @JavascriptInterface public String home(String n) { return callPy("home", n); }
+        @JavascriptInterface public String lst(String n, String tid, String pg) { return callPy("lst", n, tid, pg); }
+        @JavascriptInterface public String search(String n, String key) { return callPy("search", n, key); }
+        @JavascriptInterface public String detail(String n, String vid) { return callPy("detail", n, vid); }
+        @JavascriptInterface public String play(String n, String flag, String pid) { return callPy("play", n, flag, pid); }
+    }
+
+    private String callPy(String fn, String... args) {
+        try {
+            PyObject m = Python.getInstance().getModule("pysrc");
+            PyObject r = m.callAttr(fn, (Object[]) args);
+            return r == null ? "{}" : r.toString();
+        } catch (Throwable th) {
+            String msg = String.valueOf(th.getMessage()).replace("\"", "'").replace("\n", " ");
+            return "{\"error\":\"" + msg + "\"}";
+        }
     }
 
     /** 网页 JS 调用的桥：window.AndroidNative.play(url, title) 等 */
