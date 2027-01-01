@@ -555,3 +555,9 @@ input{font-family:inherit}
   .home-hero{min-height:calc(100vh - 50px);padding:16px 16px 0}
   .hr-scroll .ci{flex-basis:96px;width:96px}
 }
+
+/* 搜索里：不可播的卡片灰显 + 角标 */
+.ci.off{opacity:.5;filter:grayscale(.75)}
+.ci.off:hover{opacity:.8}
+.ci-off-tag{position:absolute;left:50%;bottom:8px;transform:translateX(-50%);z-index:3;
+  font-size:9.5px;padding:1px 6px;border-radius:6px;background:rgba(0,0,0,.72);color:#ff8fa0;white-space:nowrap}

@@ -1067,9 +1067,11 @@
     b.className = 'ci';
     b.dataset.id = it.Id;
     const badge = it.Type === 'Series' ? '剧集' : (it.Type === 'Episode' ? '单集' : '');
+    if (it.Playable === false) { b.classList.add('off'); }
     b.innerHTML =
       '<span class="ci-poster"><span class="ci-ph">🎞️</span>' +
-      (badge ? '<span class="ci-badge">' + badge + '</span>' : '') + '</span>' +
+      (badge ? '<span class="ci-badge">' + badge + '</span>' : '') +
+      (it.Playable === false ? '<span class="ci-off-tag">播不了</span>' : '') + '</span>' +
       '<span class="ci-name">' + esc(clip(it.Name || '未命名', 26)) + '</span>';
     const img = document.createElement('img');
     img.loading = 'lazy';
@@ -1191,20 +1193,17 @@
     const st = $('#search-status');
     grid.innerHTML = '';
     const all = SE.items || [];
-    const show = all.filter(it => it && it.Playable === true);
-    const hid = all.length - show.length;
+    const okN = all.filter(it => it && it.Playable === true).length;
     st.classList.remove('err');
     if (!all.length) {
-      st.innerHTML = '没有可播的「' + esc(SE.q) + '」<span style="color:#6b7488">（播不了的已自动排除，换个片名试试）</span>';
+      st.innerHTML = '没找到「' + esc(SE.q) + '」';
       $('#search-more-wrap').classList.add('hidden');
       return;
     }
-    st.innerHTML = '搜索到 <b>' + SE.total + '</b> 个结果' + (hid ? ('（已隐藏 ' + hid + ' 部不可播）') : '');
-    if (!show.length) {
-      grid.innerHTML = '<div class="chat-empty" style="grid-column:1/-1">搜到的这几部目前都不可播（死链 / 仅 MKV / 无源），换个片名或稍后再试</div>';
-    } else {
-      show.forEach(it => grid.appendChild(makeCard(it)));
-    }
+    st.innerHTML = '搜索到 <b>' + SE.total + '</b> 个结果'
+      + (okN ? ' · 可播 <b style="color:#7ee0a0">' + okN + '</b> 部（排最前）' : '')
+      + (okN < all.length ? ' · 灰色 = 目前播不了' : '');
+    all.forEach(it => grid.appendChild(makeCard(it)));
     $('#search-more-wrap').classList.toggle('hidden', all.length >= SE.total);
   }
 
@@ -1215,7 +1214,7 @@
     SE.loading = true; SE.q = q;
     const st = $('#search-status');
     st.classList.remove('err');
-    st.innerHTML = '搜索「' + esc(q) + '」… 正在逐个验证可播性（约 10–40 秒，只留能播的）';
+    st.innerHTML = '搜索「' + esc(q) + '」…（全库搜索 + 查询可播性，约 10–40 秒）';
     $('#search-grid').innerHTML = '';
     $('#search-more-wrap').classList.add('hidden');
     try {
@@ -1305,7 +1304,7 @@
           (SE.items || []).forEach(x => { if (x && x.Id === item.Id) { x.Playable = false; hit = true; } });
           if (hit && !$('#search-modal').classList.contains('hidden')) drawSearch();
         } catch (e2) {}
-        toast('这部拿不到可播地址（' + (d.ErrorCode || '无片源') + '），已从列表隐藏，换一部试试', 3200);
+        toast('这部拿不到可播地址（' + (d.ErrorCode || '无片源') + '），换一部试试', 3200);
         return;
       }
       const m = ms[0];
