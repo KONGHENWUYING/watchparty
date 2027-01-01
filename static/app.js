@@ -121,6 +121,8 @@
     }
     inName.value = LS.get('name', '');
     inRoom.value = (room || LS.get('room', '') || randRoom(4)).toUpperCase();
+    // 转屏重建后自动重新进房：恢复房间名/密码（sessionStorage）
+    try { S.roomTitle = SS.get('roomTitle', '') || ''; S.roomPass = SS.get('roomPass', '') || ''; } catch (e) {}
 
     const autoEnter = !!room && !!inName.value.trim();
     if (!room) qp.set('room', inRoom.value);
@@ -1564,6 +1566,7 @@
     if (pass && !/^\d{6}$/.test(pass)) { toast('房间密码要 6 位数字（也可留空）', 2600); return; }
     S.roomTitle = title; S.roomPass = pass;
     LS.set('roomTitle', title);
+    try { SS.set('roomTitle', title); SS.set('roomPass', pass); } catch (e) {}
     $('#in-name').value = '游客' + Math.floor(Math.random() * 9000 + 1000);
     $('#in-room').value = randRoom(4);
     pendingCreateItem = crPick; pendingCreateUrl = url;

@@ -46,6 +46,7 @@ public class MainActivity extends Activity {
     private TextView nextBtn;
     private TextView epBtn;
     private long lastBackAt = 0;
+    private boolean keepHidden = false;
     private ExoPlayer player;
 
     // 画面比例设置（模仿影视仓）：0=适应 1=裁剪 2=铺满
@@ -92,8 +93,6 @@ public class MainActivity extends Activity {
         playerView.setVisibility(View.GONE);
         playerView.setUseController(true);
         playerView.setKeepScreenOn(true);
-        // 用 TextureView：SurfaceView 在横竖屏切换/尺寸变化时会黑屏（只有声音）
-        try { playerView.setSurfaceType(PlayerView.SURFACE_TYPE_TEXTURE_VIEW); } catch (Throwable t) { }
         root.addView(playerView, new FrameLayout.LayoutParams(-1, -1));
 
         // 横屏/竖屏 切换按钮（原生播放器显示时出现）
@@ -134,6 +133,7 @@ public class MainActivity extends Activity {
         try {
             resizeMode = getPreferences(MODE_PRIVATE).getInt("resizeMode", 0);
         } catch (Throwable t) { resizeMode = 0; }
+        try { keepHidden = getPreferences(MODE_PRIVATE).getBoolean("keepHidden", false); } catch (Throwable t) { keepHidden = false; }
         decBtn = new TextView(this);
         decBtn.setTextSize(13f);
         decBtn.setTextColor(0xFFFFFFFF);
@@ -217,6 +217,8 @@ public class MainActivity extends Activity {
 
     /** 收起原生播放器，回到网页（播放继续，声音不断）——并自动转回竖屏 */
     private void hidePlayerOverlay() {
+        keepHidden = true;
+        try { getPreferences(MODE_PRIVATE).edit().putBoolean("keepHidden", true).apply(); } catch (Throwable t) { }
         if (playerView != null) playerView.setVisibility(View.GONE);
         if (rotBtn != null) rotBtn.setVisibility(View.GONE);
         if (chatBtn != null) chatBtn.setVisibility(View.GONE);
@@ -258,8 +260,13 @@ public class MainActivity extends Activity {
         lastNativeTitle = title != null ? title : "";
         lastError = "";
         buildAndPlay(lastNativeUrl, 0, true, 1f);
-        playerView.setVisibility(View.VISIBLE);
-        showOverlayButtons();
+        if (keepHidden) {
+            // 转屏重建后仍是「收起播放器」状态：只出声，网页可见（点「🎬 看视频」再展开）
+            playerView.setVisibility(View.GONE);
+        } else {
+            playerView.setVisibility(View.VISIBLE);
+            showOverlayButtons();
+        }
     }
 
     /** 建 ExoPlayer 并播放（保留位置/速度） */
@@ -379,6 +386,8 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void showPlayer() {
             ui.post(new Runnable() { public void run() {
+                keepHidden = false;
+                try { getPreferences(MODE_PRIVATE).edit().putBoolean("keepHidden", false).apply(); } catch (Throwable t) { }
                 if (player != null) {
                     playerView.setVisibility(View.VISIBLE);
                     showOverlayButtons();
