@@ -1361,6 +1361,47 @@
   if (lndSearch) lndSearch.addEventListener('click', openSearch);
   const lndSource = $('#landing-source');
   if (lndSource) lndSource.addEventListener('click', openSource);
+  const lndJoin = $('#landing-join');
+  if (lndJoin) lndJoin.addEventListener('click', () => {
+    const el = $('#home-join'); if (el && el.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  });
+
+  // ---- 首页「影视」区：往下滑看海报行（不用进房） ----
+  let homeRowsTried = false;
+  async function loadHomeRows() {
+    if (homeRowsTried) return;
+    homeRowsTried = true;
+    const box = $('#home-rows');
+    if (!box) return;
+    const frag = document.createDocumentFragment();
+    let rows = 0;
+    try {
+      try { await embyEnsure(); } catch (e) {}
+      const views = await embyGet('/emby/UserViews', { ttl: 300000 });
+      const all = (views.Items || []).filter(x => x.CollectionType !== 'playlists' && x.CollectionType !== 'boxsets');
+      const cands = all.filter(l => /^pyv:/.test(l.Id || '')).concat(all.filter(l => !/^pyv:/.test(l.Id || ''))).slice(0, 10);
+      for (const lib of cands) {
+        if (rows >= 7) break;
+        let d;
+        try {
+          d = await embyGet('/emby/Users/u1/Items?ParentId=' + encodeURIComponent(lib.Id) + '&Recursive=true&StartIndex=0&Limit=16&Fields=Overview', { ttl: 120000 });
+        } catch (e) { continue; }
+        const items = (d.Items || []).filter(it => !(it && it.Playable === false)).slice(0, 14);
+        if (!items.length) continue;
+        const row = document.createElement('div'); row.className = 'home-row';
+        const t = document.createElement('div'); t.className = 'hr-title'; t.textContent = lib.Name || '片库';
+        const sc = document.createElement('div'); sc.className = 'hr-scroll';
+        items.forEach(it => sc.appendChild(makeCard(it)));
+        row.appendChild(t); row.appendChild(sc);
+        frag.appendChild(row);
+        rows++;
+      }
+    } catch (e) {}
+    box.innerHTML = '';
+    if (rows) box.appendChild(frag);
+    else box.innerHTML = '<div class="home-row-empty">片库暂时连不上（或没有可播内容）—— 可点右上角「🔍 搜索」试试</div>';
+  }
+  setTimeout(() => { try { loadHomeRows(); } catch (e) {} }, 300);
   const btnEmptySearch = $('#btn-empty-search');
   if (btnEmptySearch) btnEmptySearch.addEventListener('click', openSearch);
   $('#btn-close-search').addEventListener('click', closeSearch);

@@ -14,7 +14,18 @@
 <!-- ================= 首页 ================= -->
 <section id="landing" class="landing">
   <div class="landing-bg"></div>
-  <div class="landing-inner">
+
+  <!-- 顶部导航 -->
+  <header class="home-nav">
+    <div class="hn-brand"><span class="hn-mark">▶</span><b>一起看</b></div>
+    <div class="hn-actions">
+      <button id="landing-search" class="hn-btn" type="button">🔍 搜索</button>
+      <button id="landing-join" class="hn-btn" type="button">🎉 一起看</button>
+    </div>
+  </header>
+
+  <!-- 首屏：主视觉 + 向下滑动 -->
+  <div class="home-hero">
     <div class="brand">
       <div class="brand-mark">
         <svg viewBox="0 0 48 48" width="34" height="34" aria-hidden="true">
@@ -30,12 +41,25 @@
       </div>
     </div>
 
-    <div class="landing-actions">
-      <button id="landing-search" class="btn ghost" type="button">🔍 搜索片名</button>
-      <button id="landing-source" class="btn ghost" type="button">🎬 浏览片库</button>
-    </div>
-
     <p class="tagline">异地也能并肩坐在同一排。<br>一个人暂停，所有人一起暂停；想说话，直接打字。</p>
+
+    <div class="scroll-hint"><span>向下滑动 · 看影视</span><i class="sh-chev"></i></div>
+  </div>
+
+  <!-- 往下滑：影视（海报行） -->
+  <div class="home-films">
+    <div class="hf-head">
+      <h2>🎬 影视</h2>
+      <button id="landing-source" class="hf-more" type="button">全部片库 ›</button>
+    </div>
+    <div id="home-rows" class="home-rows">
+      <div class="home-row-empty">片库正在加载…</div>
+    </div>
+  </div>
+
+  <!-- 进房间 -->
+  <div class="home-join" id="home-join">
+    <div class="hj-head"><h2>🎉 一起看</h2><span>建个房间，把链接发给朋友，同一个进度一起看</span></div>
 
     <div class="card form-card">
       <label class="field">
