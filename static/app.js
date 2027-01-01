@@ -35,6 +35,12 @@
   // ------------------------------------------------------------------ Android 原生播放器桥
   // APK 里（MainActivity + ExoPlayer）提供 window.AndroidNative；有它就用原生播放器播（MKV / HEVC 都能解）
   const NATIVE = !!(window.AndroidNative && typeof window.AndroidNative.play === 'function');
+  // 「能播」判定：网页里只有 Playable===true；APK 里 ExoPlayer 还能解 MKV（PlayableState==='mkv'）
+  function isOkItem(it) {
+    if (!it) return false;
+    if (it.Playable === true) return true;
+    return NATIVE && it.PlayableState === 'mkv';
+  }
   const nativeShim = NATIVE ? (function () {
     const L = {};
     const st = { playing: false, ready: false, time: 0, dur: NaN, rate: 1 };
@@ -1133,11 +1139,11 @@
     b.className = 'ci';
     b.dataset.id = it.Id;
     const badge = it.Type === 'Series' ? '剧集' : (it.Type === 'Episode' ? '单集' : '');
-    if (it.Playable === false) { b.classList.add('off'); }
+    if (!isOkItem(it) && it.Playable === false) { b.classList.add('off'); }
     b.innerHTML =
       '<span class="ci-poster"><span class="ci-ph">🎞️</span>' +
       (badge ? '<span class="ci-badge">' + badge + '</span>' : '') +
-      (it.Playable === false ? '<span class="ci-off-tag">✕ 播不了</span>' : '') + '</span>' +
+      ((it.Playable === false && !isOkItem(it)) ? '<span class="ci-off-tag">✕ 播不了</span>' : '') + '</span>' +
       '<span class="ci-name">' + esc(clip(it.Name || '未命名', 26)) + '</span>';
     const img = document.createElement('img');
     img.loading = 'lazy';
@@ -1154,7 +1160,8 @@
     grid.style.display = '';
     if (!append) grid.innerHTML = '';
     // 全显示：可播的排前面（服务端已排序），播不了的灰显（makeCard 会加 .off + 播不了角标）
-    const show = (items || []).filter(Boolean);
+    let show = (items || []).filter(Boolean);
+    if (NATIVE) show = show.slice().sort((a, b) => (isOkItem(b) ? 1 : 0) - (isOkItem(a) ? 1 : 0));
     if (!show.length && !append) {
       grid.innerHTML = '<div class="chat-empty" style="grid-column:1/-1">这里没有内容</div>';
       return;
@@ -1216,7 +1223,7 @@
       E.items = d.Items || [];
       E.total = d.TotalRecordCount != null ? d.TotalRecordCount : E.items.length;
       renderItems(E.items, false);
-      const okN = (E.items || []).filter(it => it && it.Playable === true).length;
+      const okN = (E.items || []).filter(it => isOkItem(it)).length;
       embySetStatus('《' + esc(lib.Name || id) + '》共 <b>' + E.total + '</b> 部'
         + (okN ? (' · 本页可播 <b style="color:#7ee0a0">' + okN + '</b> 部（排最前）') : '')
         + ' · 灰色 = 播不了 · 点海报选片');
@@ -1261,7 +1268,7 @@
     const st = $('#search-status');
     grid.innerHTML = '';
     const all = SE.items || [];
-    const okN = all.filter(it => it && it.Playable === true).length;
+    const okN = all.filter(it => isOkItem(it)).length;
     st.classList.remove('err');
     if (!all.length) {
       st.innerHTML = '没找到「' + esc(SE.q) + '」';
@@ -1470,9 +1477,9 @@
         const allItems = r.d.Items || [];
         if (allItems.some(it => it && it.Id && it.Playable === undefined)) unknownSeen = true;
         // 行内：可播的排前面（稳定排序），其余保持原顺序
-        const items = allItems.slice().sort((a, b) => ((b && b.Playable === true) ? 1 : 0) - ((a && a.Playable === true) ? 1 : 0)).slice(0, 14);
+        const items = allItems.slice().sort((a, b) => (isOkItem(b) ? 1 : 0) - (isOkItem(a) ? 1 : 0)).slice(0, 14);
         if (!items.length) continue;
-        rowData.push({ lib: r.lib, items, ok: items.filter(it => it && it.Playable === true).length });
+        rowData.push({ lib: r.lib, items, ok: items.filter(it => isOkItem(it)).length });
       }
       rowData.sort((a, b) => b.ok - a.ok);
       for (const rd of rowData) {

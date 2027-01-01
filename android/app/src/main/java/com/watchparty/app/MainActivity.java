@@ -1,9 +1,12 @@
 package com.watchparty.app;
 
 import android.app.Activity;
+import android.content.pm.ActivityInfo;
+import android.content.res.Configuration;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.Window;
@@ -14,6 +17,7 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
+import android.widget.TextView;
 
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.Player;
@@ -31,6 +35,7 @@ public class MainActivity extends Activity {
 
     private WebView web;
     private PlayerView playerView;
+    private TextView rotBtn;
     private ExoPlayer player;
 
     private final Handler ui = new Handler(Looper.getMainLooper());
@@ -73,6 +78,23 @@ public class MainActivity extends Activity {
         playerView.setKeepScreenOn(true);
         root.addView(playerView, new FrameLayout.LayoutParams(-1, -1));
 
+        // 横屏/竖屏 切换按钮（原生播放器显示时出现）
+        rotBtn = new TextView(this);
+        rotBtn.setText("⤢ 横屏");
+        rotBtn.setTextSize(13f);
+        rotBtn.setTextColor(0xFFFFFFFF);
+        rotBtn.setBackgroundColor(0xB3000000);
+        rotBtn.setPadding(34, 18, 34, 18);
+        rotBtn.setVisibility(View.GONE);
+        FrameLayout.LayoutParams rlp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+        rlp.gravity = Gravity.TOP | Gravity.END;
+        rlp.setMargins(0, 90, 24, 0);
+        rotBtn.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) { toggleOrientation(); }
+        });
+        root.addView(rotBtn, rlp);
+
         setContentView(root);
         if (savedInstanceState == null) web.loadUrl(START_URL);
 
@@ -94,6 +116,18 @@ public class MainActivity extends Activity {
         }
     };
 
+    /** 横屏/竖屏 切换（有些手机自动旋转是关的，给个按钮强制转） */
+    private void toggleOrientation() {
+        int cur = getResources().getConfiguration().orientation;
+        if (cur == Configuration.ORIENTATION_LANDSCAPE) {
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+            if (rotBtn != null) rotBtn.setText("⤢ 横屏");
+        } else {
+            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);
+            if (rotBtn != null) rotBtn.setText("⤢ 竖屏");
+        }
+    }
+
     private void startNative(String url, String title) {
         try {
             if (player == null) {
@@ -104,6 +138,7 @@ public class MainActivity extends Activity {
             player.setPlayWhenReady(true);
             player.prepare();
             playerView.setVisibility(View.VISIBLE);
+            if (rotBtn != null) rotBtn.setVisibility(View.VISIBLE);
         } catch (Exception e) {
             playerView.setVisibility(View.GONE);
         }
@@ -151,18 +186,27 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void stop() {
-            ui.post(new Runnable() { public void run() { releasePlayer(); playerView.setVisibility(View.GONE); } });
+            ui.post(new Runnable() { public void run() {
+                releasePlayer(); playerView.setVisibility(View.GONE);
+                if (rotBtn != null) rotBtn.setVisibility(View.GONE);
+            } });
         }
 
         @JavascriptInterface
         public void hidePlayer() {
-            ui.post(new Runnable() { public void run() { playerView.setVisibility(View.GONE); } });
+            ui.post(new Runnable() { public void run() {
+                playerView.setVisibility(View.GONE);
+                if (rotBtn != null) rotBtn.setVisibility(View.GONE);
+            } });
         }
 
         @JavascriptInterface
         public void showPlayer() {
             ui.post(new Runnable() { public void run() {
-                if (player != null) playerView.setVisibility(View.VISIBLE);
+                if (player != null) {
+                    playerView.setVisibility(View.VISIBLE);
+                    if (rotBtn != null) rotBtn.setVisibility(View.VISIBLE);
+                }
             } });
         }
 
@@ -192,6 +236,7 @@ public class MainActivity extends Activity {
         if (keyCode == KeyEvent.KEYCODE_BACK) {
             if (playerView != null && playerView.getVisibility() == View.VISIBLE) {
                 playerView.setVisibility(View.GONE);   // 先收起播放器回网页（继续放）
+                if (rotBtn != null) rotBtn.setVisibility(View.GONE);
                 return true;
             }
             if (web != null && web.canGoBack()) {
