@@ -24,6 +24,7 @@
   <header class="home-nav">
     <div class="hn-brand"><span class="hn-mark">▶</span><b>一起看</b></div>
     <div class="hn-actions">
+      <button id="landing-py" class="hn-btn" type="button" style="display:none">🐍 本地源</button>
       <button id="landing-search" class="hn-btn" type="button">🔍 搜索</button>
       <button id="landing-join" class="hn-btn" type="button">🎉 一起看</button>
     </div>
@@ -308,6 +309,24 @@
       <button id="btn-cancel-create" class="btn ghost" type="button">取消</button>
       <button id="btn-do-create" class="btn primary" type="button">创建房间</button>
     </div>
+  </div>
+</div>
+
+<!-- ================= 本地 PY 源（APK 内置 Python 跑 junso/pomo） ================= -->
+<div id="py-modal" class="modal hidden">
+  <div class="modal-card">
+    <div class="modal-head">
+      <h3>🐍 本地 PY 源（手机内解析）</h3>
+      <button class="icon-btn" id="btn-close-py" type="button">✕</button>
+    </div>
+    <div id="py-src-tabs" class="libs">
+      <button class="lib active" data-py="junso" type="button">盘搜免登</button>
+      <button class="lib" data-py="pomo" type="button">4K原盘</button>
+    </div>
+    <div id="py-cats" class="libs"></div>
+    <div id="py-status" class="emby-status"></div>
+    <div id="py-grid" class="emby-grid"></div>
+    <div id="py-eps"></div>
   </div>
 </div>
 

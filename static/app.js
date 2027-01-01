@@ -404,7 +404,7 @@
       // 原生 ExoPlayer：mp4 走 raw=1 直通（原画质）；
       // MKV 走服务端转封装（视频 copy + 音频 AAC）——否则 TrueHD/DTS 音轨 ExoPlayer 放不出声
       let nurl = url.charAt(0) === '/' ? (location.origin + url) : url;
-      if (video.kind !== 'mkv') nurl += (nurl.indexOf('?') >= 0 ? '&' : '?') + 'raw=1';
+      if (video.kind !== 'mkv' && nurl.indexOf('/stream') >= 0) nurl += (nurl.indexOf('?') >= 0 ? '&' : '?') + 'raw=1';
       window.__npSrc = url;
       try { window.AndroidNative.play(nurl, video.title || ''); } catch (e) {}
       v.classList.add('has-src');
@@ -1829,6 +1829,92 @@
     embyPlay(ep, epCtx.name, null);
     toast('⏯ 切到 ' + (ep.Name || ('第 ' + (ni + 1) + ' 集')), 2000);
   };
+
+  // ------------------------------------------------------------------ 本地 PY 源（APK 内置 Chaquopy Python 跑 junso/pomo）
+  const PYX = !!(window.PySrc && typeof window.PySrc.ping === 'function');
+  const PY = { src: 'junso', cats: [], tid: '', items: [] };
+  if (PYX) { const pb = $('#landing-py'); if (pb) pb.style.display = ''; }
+
+  function pyOpen() { $('#py-modal').classList.remove('hidden'); pySetSrc('junso'); }
+  function pyClose() { $('#py-modal').classList.add('hidden'); }
+  function pySetSrc(name) {
+    PY.src = name;
+    Array.from(document.querySelectorAll('#py-src-tabs .lib')).forEach(b => b.classList.toggle('active', b.dataset.py === name));
+    $('#py-status').textContent = '读取分类…';
+    $('#py-grid').innerHTML = ''; $('#py-eps').innerHTML = '';
+    let h = {};
+    try { h = JSON.parse(window.PySrc.home(name) || '{}'); } catch (e) { h = { error: String(e) }; }
+    PY.cats = h.class || [];
+    if (h.error) { $('#py-status').textContent = '读取失败：' + h.error; return; }
+    const cats = $('#py-cats'); cats.innerHTML = '';
+    PY.cats.forEach(c => {
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'lib';
+      b.textContent = c.type_name || c.type_id;
+      b.addEventListener('click', () => pyLoad(c.type_id, 1));
+      cats.appendChild(b);
+    });
+    if (PY.cats.length) pyLoad(PY.cats[0].type_id, 1); else $('#py-status').textContent = '这个源没有分类';
+  }
+  function pyLoad(tid, pg) {
+    PY.tid = tid;
+    $('#py-status').textContent = '加载中…（手机内爬虫）';
+    let r = {};
+    try { r = JSON.parse(window.PySrc.lst(PY.src, tid, String(pg)) || '{}'); } catch (e) { r = { error: String(e) }; }
+    if (r.error) { $('#py-status').textContent = '加载失败：' + r.error; return; }
+    PY.items = r.list || [];
+    $('#py-status').textContent = '共 ' + PY.items.length + ' 条 · 手机内 Python 解析（和影视仓同环境）';
+    const g = $('#py-grid'); g.innerHTML = '';
+    PY.items.forEach(it => {
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'ci';
+      b.innerHTML = '<span class="ci-poster"><span class="ci-ph">🎞️</span></span>' +
+        '<span class="ci-name">' + esc(clip(it.vod_name || '未命名', 26)) + '</span>';
+      if (it.vod_pic) {
+        const img = document.createElement('img'); img.loading = 'lazy'; img.alt = ''; img.src = it.vod_pic;
+        img.onerror = () => { try { img.remove(); } catch (e) {} };
+        b.querySelector('.ci-poster').prepend(img);
+      }
+      b.addEventListener('click', () => pyDetail(it));
+      g.appendChild(b);
+    });
+  }
+  function pyDetail(it) {
+    $('#py-status').textContent = '读取详情…（' + (it.vod_name || '') + '）';
+    let d = {};
+    try { d = JSON.parse(window.PySrc.detail(PY.src, String(it.vod_id)) || '{}'); } catch (e) { d = { error: String(e) }; }
+    const v = (d.list || [])[0];
+    if (!v) { $('#py-status').textContent = '详情失败：' + (d.error || '空'); return; }
+    const froms = String(v.vod_play_from || '').split('$$');
+    const urls = String(v.vod_play_url || '').split('$$');
+    const box = $('#py-eps'); box.innerHTML = '';
+    $('#py-status').textContent = '《' + (v.vod_name || it.vod_name || '') + '》· 选线路和集数（' + urls.length + ' 条线路）';
+    urls.forEach((u, fi) => {
+      const flag = froms[fi] || ('line' + fi);
+      const eps = String(u || '').split('#').filter(Boolean).map(s2 => { const p = s2.split('$'); return { name: p[0] || '', pid: (p[1] || s2).trim() }; });
+      if (!eps.length) return;
+      const hdr = document.createElement('div'); hdr.className = 'hr-title'; hdr.style.padding = '8px 2px'; hdr.textContent = flag + '（' + eps.length + ' 集）';
+      box.appendChild(hdr);
+      eps.slice(0, 400).forEach(ep => {
+        const b = document.createElement('button'); b.type = 'button'; b.className = 'ep-card';
+        b.innerHTML = '<span class="ep-name">' + esc(clip(ep.name || ep.pid, 40)) + '</span><span class="ep-state">▶</span>';
+        b.addEventListener('click', () => pyPlay(flag, ep.pid, v.vod_name || it.vod_name));
+        box.appendChild(b);
+      });
+    });
+  }
+  function pyPlay(flag, pid, name) {
+    $('#py-status').textContent = '解析播放地址…（夸克免登，几秒钟）';
+    let r = {};
+    try { r = JSON.parse(window.PySrc.play(PY.src, flag, pid) || '{}'); } catch (e) { r = { error: String(e) }; }
+    if (!r.url) { $('#py-status').textContent = '解析失败：' + (r.msg || r.error || '无地址'); return; }
+    pyClose();
+    toast('▶ 播放 ' + (name || '本地源视频'), 2200);
+    send({ t: 'video', video: { url: r.url, title: String(name || '视频').slice(0, 110), kind: 'auto' } });
+  }
+  const pyBtn = $('#landing-py');
+  if (pyBtn) pyBtn.addEventListener('click', pyOpen);
+  const pyCloseBtn = $('#btn-close-py');
+  if (pyCloseBtn) pyCloseBtn.addEventListener('click', pyClose);
+  Array.from(document.querySelectorAll('#py-src-tabs .lib')).forEach(b => b.addEventListener('click', () => pySetSrc(b.dataset.py)));
 
   // 调试句柄
   window.__wp = S;
