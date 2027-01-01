@@ -563,3 +563,33 @@ input{font-family:inherit}
 .ci-off-tag{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:5;
   font-size:11.5px;font-weight:700;letter-spacing:.5px;padding:4px 10px;border-radius:9px;
   background:rgba(0,0,0,.82);color:#ff9aa8;border:1px solid rgba(255,120,140,.6);white-space:nowrap}
+
+/* ============================== 一起看 · 创建房间（弹窗，仿 槿篙TV 样式） ============================== */
+.cr-card{padding:18px 16px 16px}
+.cr-head{display:flex;align-items:flex-start;gap:12px;margin-bottom:14px}
+.cr-ico{width:40px;height:40px;border-radius:12px;flex:none;display:flex;align-items:center;justify-content:center;
+  font-size:22px;color:#c9b6ff;background:rgba(124,92,255,.16);border:1px solid rgba(124,92,255,.35)}
+.cr-title-wrap{flex:1;min-width:0}
+.cr-title-wrap h3{margin:0 0 2px;font-size:17px}
+.cr-title-wrap p{margin:0;font-size:12px;color:#7c869c}
+.cr-card .icon-btn{flex:none}
+.cr-field{display:block;margin-bottom:12px}
+.cr-field span{display:block;font-size:12.5px;color:#9aa3b8;margin-bottom:6px}
+.cr-field span em{font-style:normal;color:#6b7488}
+.cr-field input,.cr-input{width:100%;box-sizing:border-box;padding:13px 14px;border-radius:12px;background:#0d1019;
+  border:1px solid var(--line2);color:var(--txt);font-size:15px;outline:none;transition:.15s}
+.cr-field input:focus,.cr-input:focus{border-color:var(--accent);box-shadow:0 0 0 3px rgba(255,77,109,.14)}
+.cr-tabs{display:flex;gap:6px;margin:6px 0 12px}
+.cr-tab{flex:1;padding:10px 8px;border-radius:12px;font-size:13.5px;font-weight:600;color:#9aa3b8;
+  background:rgba(255,255,255,.05);border:1px solid var(--line);transition:.15s}
+.cr-tab.active{color:#fff;background:linear-gradient(135deg,#7c5cff,#3ec6ff);border-color:transparent}
+.cr-results{margin-top:8px;max-height:190px;overflow:auto;display:flex;flex-direction:column;gap:6px}
+.cr-res{display:flex;align-items:center;gap:8px;text-align:left;width:100%;padding:9px 10px;border-radius:10px;
+  background:rgba(255,255,255,.04);border:1px solid var(--line);color:#dfe5f2;font-size:13px}
+.cr-res:active{background:rgba(255,255,255,.1)}
+.cr-res.on{border-color:#7c5cff;background:rgba(124,92,255,.18)}
+.cr-res b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:500}
+.cr-res i{font-style:normal;font-size:11px;color:#6b7488;flex:none}
+.cr-picked{margin-top:8px;font-size:12px;color:#7ee0a0}
+.cr-actions{display:flex;gap:10px;margin-top:6px}
+.cr-actions .btn{flex:1;padding:12px 10px;font-size:15px}

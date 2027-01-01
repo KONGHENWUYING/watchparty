@@ -62,34 +62,12 @@
     </div>
   </div>
 
-  <!-- 进房间 -->
-  <div class="home-join" id="home-join">
-    <div class="hj-head"><h2>🎉 一起看</h2><span>建个房间，把链接发给朋友，同一个进度一起看</span></div>
-
-    <div class="card form-card">
-      <label class="field">
-        <span>昵称</span>
-        <input id="in-name" type="text" maxlength="16" placeholder="例如：小李" autocomplete="nickname">
-      </label>
-
-      <label class="field">
-        <span>房间号</span>
-        <div class="row">
-          <input id="in-room" type="text" maxlength="40" placeholder="4 位房间号" autocomplete="off" autocapitalize="characters">
-          <button id="btn-dice" class="btn ghost sm" type="button" title="随机生成房间号">随机</button>
-        </div>
-      </label>
-
-      <button id="btn-enter" class="btn primary big" type="button">进 入 房 间</button>
-      <p class="hint">把链接发给朋友，他们打开就能进同一个房间。</p>
-    </div>
-
-    <div class="feats">
-      <div class="feat"><b>⏯ 同步播放</b><span>播放 / 暂停 / 拖动进度，全员帧级跟随，自动纠偏</span></div>
-      <div class="feat"><b>💬 实时聊天</b><span>文字 + 表情弹幕，正在输入提示</span></div>
-      <div class="feat"><b>🎞 MediaHub 片库</b><span>海报墙 + 搜索直接选片，也支持任意直链与本地文件</span></div>
-      <div class="feat"><b>👑 房主控制</b><span>可切换「人人可控」或「只有房主能动进度」</span></div>
-    </div>
+  <!-- 原进房表单：不再显示在主页，只留隐藏字段给 JS 用（点「🎉 一起看」弹创建房间弹窗） -->
+  <div id="legacy-fields" style="display:none">
+    <input id="in-name" type="text">
+    <input id="in-room" type="text">
+    <button id="btn-dice" type="button"></button>
+    <button id="btn-enter" type="button"></button>
   </div>
 </section>
 
@@ -285,6 +263,50 @@
     <div id="search-grid" class="emby-grid"></div>
     <div id="search-more-wrap" class="emby-more hidden">
       <button id="btn-search-more" class="btn ghost sm" type="button">加载更多</button>
+    </div>
+  </div>
+</div>
+
+<!-- ================= 一起看 · 创建房间 ================= -->
+<div id="create-modal" class="modal hidden">
+  <div class="modal-card cr-card">
+    <div class="cr-head">
+      <div class="cr-ico">＋</div>
+      <div class="cr-title-wrap">
+        <h3>一起看 · 创建房间</h3>
+        <p>和朋友同步观看精彩内容</p>
+      </div>
+      <button class="icon-btn" id="btn-close-create" type="button">✕</button>
+    </div>
+
+    <label class="cr-field">
+      <span>▢ 房间名称</span>
+      <input id="cr-name" type="text" maxlength="28" placeholder="游客 的放映厅" autocomplete="off">
+    </label>
+
+    <label class="cr-field">
+      <span>🔒 房间密码 <em>（可选，6位数字）</em></span>
+      <input id="cr-pass" type="tel" inputmode="numeric" maxlength="6" placeholder="••••••" autocomplete="off">
+    </label>
+
+    <div class="cr-tabs">
+      <button class="cr-tab active" data-cr-tab="search" type="button">🔍 搜索视频</button>
+      <button class="cr-tab" data-cr-tab="link" type="button">🔗 自定义链接</button>
+    </div>
+
+    <div id="cr-pane-search">
+      <input id="cr-q" class="cr-input" type="search" placeholder="搜索视频（如：想见你）" autocomplete="off" enterkeyhint="search">
+      <div id="cr-results" class="cr-results"></div>
+      <div id="cr-picked" class="cr-picked hidden"></div>
+    </div>
+
+    <div id="cr-pane-link" class="hidden">
+      <input id="cr-url" class="cr-input" type="url" placeholder="https://…/movie.mp4  视频直链" autocapitalize="off" spellcheck="false">
+    </div>
+
+    <div class="cr-actions">
+      <button id="btn-cancel-create" class="btn ghost" type="button">取消</button>
+      <button id="btn-do-create" class="btn primary" type="button">创建房间</button>
     </div>
   </div>
 </div>

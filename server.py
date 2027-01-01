@@ -335,6 +335,8 @@ def new_room(rid):
         "play": {"playing": False, "time": 0.0, "ts": time.time(), "rate": 1.0},
         "host": None,           # 房主 cid
         "control": "all",       # all | host   谁能控制播放
+        "title": "",            # 房间名称（创建房间时填的）
+        "pass": "",             # 房间密码（可选，6 位数字，加入时要对上）
         "members": {},          # cid -> Member
         "chat": [],             # [{"id","cid","name","color","text","ts","kind"}]
         "seq": 0,
@@ -366,6 +368,8 @@ def snapshot(room):
         },
         "host": room["host"],
         "control": room["control"],
+        "title": room.get("title") or "",
+        "locked": bool(room.get("pass")),
         "members": member_list(room),
         "serverNow": time.time(),
     }
@@ -596,8 +600,22 @@ def handle_ws(conn, addr, pre=b""):
                     rid = str(msg.get("room") or "").strip()[:40] or "default"
                     name = str(msg.get("name") or "").strip()[:16] or "观众"
                     cid = str(msg.get("cid") or uuid.uuid4().hex[:12])[:24]
+                    rtitle = str(msg.get("title") or "").strip()[:40]
+                    rpass = str(msg.get("pass") or "").strip()[:12]
                     with LOCK:
                         room = get_room(rid)
+                        # 房间密码（创建时可选设 6 位数字）：对不上直接拒绝
+                        if room.get("pass") and rpass != room["pass"]:
+                            try:
+                                ws_send(conn, json.dumps({"t": "error", "code": "badpass",
+                                                          "msg": "房间密码不对（需要 6 位数字密码）"}, ensure_ascii=False))
+                            except Exception:
+                                pass
+                            continue
+                        if rpass and not room.get("pass"):
+                            room["pass"] = rpass
+                        if rtitle and not room.get("title"):
+                            room["title"] = rtitle
                         # 同名/同 cid 重连：踢掉旧连接
                         old = room["members"].get(cid)
                         if old:

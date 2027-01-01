@@ -148,6 +148,7 @@
   $('#btn-home').addEventListener('click', () => {
     S.left = true;
     pendingVideo = null;
+    S.roomTitle = ''; S.roomPass = '';
     if (NATIVE) { try { AndroidNative.stop(); } catch (e) {} }
     stopLocal();
     if (S.ws) { try { S.ws.close(); } catch (e) {} }
@@ -174,7 +175,7 @@
 
     ws.onopen = () => {
       S.retries = 0;
-      send({ t: 'join', room: S.room, name: LS.get('name', '观众'), cid });
+      send({ t: 'join', room: S.room, name: LS.get('name', '观众'), cid, title: S.roomTitle || '', pass: S.roomPass || '' });
       startPing();
     };
     ws.onmessage = (ev) => {
@@ -235,6 +236,19 @@
       case 'ctl': onCtl(m); break;
       case 'reaction': spawnEmoji(m.emoji, m.x, m.name); break;
       case 'toast': toast(m.text); break;
+      case 'error': {
+        toast(m.msg || '出错了', 3200);
+        if (m.code === 'badpass') {
+          try {
+            const p = window.prompt('这个房间设了密码，请输入 6 位数字密码：');
+            if (p) {
+              S.roomPass = p.trim();
+              send({ t: 'join', room: S.room, name: LS.get('name', '观众'), cid, title: S.roomTitle || '', pass: S.roomPass });
+            }
+          } catch (e) {}
+        }
+        break;
+      }
       case 'typing': onTyping(m); break;
       case 'room': S.control = m.control; renderControl(); break;
       case 'host': S.host = m.host; onMembers(S.members); break;
@@ -255,6 +269,8 @@
     S.offset = m.room.serverNow - Date.now() / 1000;
     S.me = m.you; S.room = m.room.id;
     S.host = m.room.host; S.control = m.room.control;
+    if (m.room.title) { S.roomTitle = m.room.title; }
+    if (S.roomTitle) { const t = $('#tb-room-text'); if (t) t.textContent = S.roomTitle; document.title = S.roomTitle + ' · 一起看'; }
     setNet('已连接', 'ok');
 
     // 聊天记录
@@ -281,6 +297,14 @@
       applyPlay(true);
     }
     updateEmptyState();
+    // 「一起看·创建房间」弹窗里选了视频的：进房后自动开播
+    if (pendingCreateItem) {
+      const it = pendingCreateItem; pendingCreateItem = null;
+      try { onItemClick(it, null); } catch (e) {}
+    } else if (pendingCreateUrl) {
+      const u = pendingCreateUrl; pendingCreateUrl = null;
+      try { playUrl(u, '自定义视频'); } catch (e) {}
+    }
     // 从首页直接选片进来的：进房后自动开播
     if (pendingVideo) {
       const pv = pendingVideo; pendingVideo = null;
@@ -1442,10 +1466,82 @@
   if (lndSearch) lndSearch.addEventListener('click', openSearch);
   const lndSource = $('#landing-source');
   if (lndSource) lndSource.addEventListener('click', openSource);
-  const lndJoin = $('#landing-join');
-  if (lndJoin) lndJoin.addEventListener('click', () => {
-    const el = $('#home-join'); if (el && el.scrollIntoView) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  // ---- 一起看 · 创建房间弹窗（不在主页上显示表单，点「🎉 一起看」才弹） ----
+  let crPick = null, pendingCreateItem = null, pendingCreateUrl = null;
+
+  function crOpen() {
+    const nm = '游客' + Math.floor(Math.random() * 9000 + 1000) + ' 的放映厅';
+    $('#cr-name').value = LS.get('roomTitle', '') || nm;
+    $('#cr-pass').value = '';
+    $('#cr-q').value = '';
+    $('#cr-url').value = '';
+    $('#cr-results').innerHTML = '';
+    $('#cr-picked').classList.add('hidden');
+    crPick = null;
+    crTab('search');
+    $('#create-modal').classList.remove('hidden');
+  }
+  function crClose() { $('#create-modal').classList.add('hidden'); }
+  function crTab(name) {
+    Array.from(document.querySelectorAll('.cr-tab')).forEach(t => t.classList.toggle('active', t.dataset.crTab === name));
+    $('#cr-pane-search').classList.toggle('hidden', name !== 'search');
+    $('#cr-pane-link').classList.toggle('hidden', name !== 'link');
+  }
+  Array.from(document.querySelectorAll('.cr-tab')).forEach(t => t.addEventListener('click', () => crTab(t.dataset.crTab)));
+
+  let crSearchTimer = null;
+  async function crSearch() {
+    const q = ($('#cr-q').value || '').trim();
+    if (!q) return;
+    const box = $('#cr-results');
+    box.innerHTML = '<div class="cr-picked">搜索中…（全库搜索，可能要 10–40 秒）</div>';
+    try {
+      const d = await embyGet('/emby/Users/u1/Items?Recursive=true&SearchTerm=' + encodeURIComponent(q) + '&Limit=20', { ttl: 15000 });
+      const its = (d.Items || []).filter(it => it && !(it.Playable === false));
+      box.innerHTML = '';
+      if (!its.length) { box.innerHTML = '<div class="cr-picked">没搜到可播的「' + esc(q) + '」</div>'; return; }
+      its.slice(0, 12).forEach(it => {
+        const b = document.createElement('button');
+        b.type = 'button'; b.className = 'cr-res';
+        b.innerHTML = '<b>' + esc(clip(it.Name || '未命名', 30)) + '</b><i>' + (it.Type === 'Series' ? '剧集' : '影片') + '</i>';
+        b.addEventListener('click', () => {
+          crPick = it; pendingCreateUrl = null;
+          Array.from(box.children).forEach(c => c.classList.remove('on'));
+          b.classList.add('on');
+          $('#cr-picked').classList.remove('hidden');
+          $('#cr-picked').textContent = '已选：《' + (it.Name || '') + '》';
+        });
+        box.appendChild(b);
+      });
+    } catch (e) {
+      box.innerHTML = '<div class="cr-picked">搜索失败：' + esc(e.message || e) + '</div>';
+    }
+  }
+  var $qEl = $('#cr-q');
+  if ($qEl) {
+    $qEl.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); crSearch(); } });
+    $qEl.addEventListener('input', () => { clearTimeout(crSearchTimer); if (($qEl.value || '').trim().length >= 2) crSearchTimer = setTimeout(crSearch, 700); });
+  }
+
+  $('#btn-do-create').addEventListener('click', () => {
+    const title = ($('#cr-name').value || '').trim();
+    const pass = ($('#cr-pass').value || '').trim();
+    const url = ($('#cr-url').value || '').trim();
+    if (pass && !/^\d{6}$/.test(pass)) { toast('房间密码要 6 位数字（也可留空）', 2600); return; }
+    S.roomTitle = title; S.roomPass = pass;
+    LS.set('roomTitle', title);
+    $('#in-name').value = '游客' + Math.floor(Math.random() * 9000 + 1000);
+    $('#in-room').value = randRoom(4);
+    pendingCreateItem = crPick; pendingCreateUrl = url;
+    crClose();
+    enterRoom();
   });
+  $('#btn-cancel-create').addEventListener('click', crClose);
+  $('#btn-close-create').addEventListener('click', crClose);
+  $('#create-modal').addEventListener('click', (e) => { if (e.target.id === 'create-modal') crClose(); });
+
+  const lndJoin = $('#landing-join');
+  if (lndJoin) lndJoin.addEventListener('click', crOpen);
 
   // ---- 首页「影视」区：往下滑看海报行（不用进房） ----
   let homeRowsTried = false, homeRetryTimer = null, homeRetries = 0, homePasses = 0;
