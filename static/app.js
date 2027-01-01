@@ -1085,7 +1085,7 @@
     b.innerHTML =
       '<span class="ci-poster"><span class="ci-ph">🎞️</span>' +
       (badge ? '<span class="ci-badge">' + badge + '</span>' : '') +
-      (it.Playable === false ? '<span class="ci-off-tag">播不了</span>' : '') + '</span>' +
+      (it.Playable === false ? '<span class="ci-off-tag">✕ 播不了</span>' : '') + '</span>' +
       '<span class="ci-name">' + esc(clip(it.Name || '未命名', 26)) + '</span>';
     const img = document.createElement('img');
     img.loading = 'lazy';
@@ -1422,10 +1422,10 @@
       }
       if (rows) {
         // 预检可能还没跑完（可播的会慢慢补上并排到前面）→ 隔 8 秒再刷一轮，最多 3 轮
-        if (homePasses < 3) {
+        if (homePasses < 4) {
           homePasses++; homeRowsTried = false;
           clearTimeout(homeRetryTimer);
-          homeRetryTimer = setTimeout(() => { try { loadHomeRows(); } catch (e) {} }, 8000);
+          homeRetryTimer = setTimeout(() => { try { loadHomeRows(); } catch (e) {} }, 5000);
         }
         return;
       }
