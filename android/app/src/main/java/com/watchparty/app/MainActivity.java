@@ -333,7 +333,7 @@ public class MainActivity extends Activity {
                         String base = lastNativeUrl.replaceAll("([?&])ss=[^&]*", "$1").replace("?&", "?").replaceAll("[?&]$", "");
                         String u = base + (base.indexOf('?') >= 0 ? "&" : "?") + "ss=" + Math.round(seconds);
                         boolean pw = player.getPlayWhenReady();
-                        float rt = player.getPlaybackSpeed();
+                        float rt = player.getPlaybackParameters().speed;
                         releasePlayer();
                         buildAndPlay(u, 0, pw, rt);
                     } catch (Throwable t) { }
