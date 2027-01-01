@@ -1186,7 +1186,7 @@
     const hid = all.length - show.length;
     st.classList.remove('err');
     if (!all.length) {
-      st.innerHTML = '没找到「' + esc(SE.q) + '」';
+      st.innerHTML = '没有可播的「' + esc(SE.q) + '」<span style="color:#6b7488">（播不了的已自动排除，换个片名试试）</span>';
       $('#search-more-wrap').classList.add('hidden');
       return;
     }
@@ -1206,7 +1206,7 @@
     SE.loading = true; SE.q = q;
     const st = $('#search-status');
     st.classList.remove('err');
-    st.innerHTML = '搜索「' + esc(q) + '」…（全库搜索，可能要 10 几秒）';
+    st.innerHTML = '搜索「' + esc(q) + '」… 正在逐个验证可播性（约 10–40 秒，只留能播的）';
     $('#search-grid').innerHTML = '';
     $('#search-more-wrap').classList.add('hidden');
     try {
