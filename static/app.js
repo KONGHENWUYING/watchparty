@@ -1383,22 +1383,52 @@
       const k4 = all.filter(l => /^pyv:k4zone:/.test(l.Id || ''));
       const otherPy = all.filter(l => /^pyv:/.test(l.Id || '') && !/^pyv:k4zone:/.test(l.Id || ''));
       const rest = all.filter(l => !/^pyv:/.test(l.Id || ''));
-      const cands = k4.concat(otherPy, rest).slice(0, 12);
-      for (const lib of cands) {
-        if (rows >= 7) break;
-        let d;
+      // 轮转混排候选：4K专区 / 其它 py 源 / 其余库 各取几条。
+      // 只挑 4K专区 的话，它的 Playable 常是「未知/False」→ 整页一行都出不来
+      const cands = [];
+      const pools = [k4, otherPy, rest];
+      for (let k = 0; cands.length < 18; k++) {
+        let any = false;
+        for (const p of pools) { if (p[k]) { cands.push(p[k]); any = true; } }
+        if (!any) break;
+      }
+      const prio = (lib) => /^pyv:k4zone:/.test(lib.Id || '') ? 0 : (/^pyv:/.test(lib.Id || '') ? 1 : 2);
+      const fetchLib = async (lib) => {
         try {
-          d = await embyGet('/emby/Users/u1/Items?ParentId=' + encodeURIComponent(lib.Id) + '&Recursive=true&StartIndex=0&Limit=16&Fields=Overview', { ttl: 120000 });
-        } catch (e) { continue; }
-        const items = (d.Items || []).filter(it => it && it.Playable === true).slice(0, 14);
-        if (!items.length) continue;
-        const row = document.createElement('div'); row.className = 'home-row';
-        const t = document.createElement('div'); t.className = 'hr-title'; t.textContent = lib.Name || '片库';
-        const sc = document.createElement('div'); sc.className = 'hr-scroll';
-        items.forEach(it => sc.appendChild(makeCard(it)));
-        row.appendChild(t); row.appendChild(sc);
-        frag.appendChild(row);
-        rows++;
+          const d = await embyGet('/emby/Users/u1/Items?ParentId=' + encodeURIComponent(lib.Id) + '&Recursive=true&StartIndex=0&Limit=16&Fields=Overview', { ttl: 120000 });
+          return { lib: lib, items: (d.Items || []) };
+        } catch (e) { return null; }
+      };
+      const got = [];
+      const draw = (accept, limit) => {
+        let n = 0;
+        for (const g of got) {
+          if (n >= limit) break;
+          if (g.drawn) continue;
+          const items = g.items.filter(it => it && accept(it)).slice(0, 14);
+          if (!items.length) continue;
+          const row = document.createElement('div'); row.className = 'home-row';
+          const t = document.createElement('div'); t.className = 'hr-title'; t.textContent = g.lib.Name || '片库';
+          const sc = document.createElement('div'); sc.className = 'hr-scroll';
+          items.forEach(it => sc.appendChild(makeCard(it)));
+          row.appendChild(t); row.appendChild(sc);
+          frag.appendChild(row);
+          g.drawn = true;
+          n++;
+        }
+        return n;
+      };
+      // 每个库要等宿主做可播预检（10s+）：3 路并发取、边取边画，最多等 25 秒
+      const t0 = Date.now();
+      for (let i = 0; i < cands.length && rows < 7 && Date.now() - t0 < 25000; i += 3) {
+        const batch = await Promise.all(cands.slice(i, i + 3).map(fetchLib));
+        for (const r of batch) if (r) got.push(r);
+        got.sort((a, b) => prio(a.lib) - prio(b.lib));
+        rows += draw(it => it.Playable === true, 7 - rows);
+      }
+      if (!rows) {
+        // 所有候选都还没被预检过（Playable 缺失）→ 退一步：没被标「播不了」的先显示
+        rows += draw(it => it.Playable !== false, 7);
       }
     } catch (e) {}
     box.innerHTML = '';
