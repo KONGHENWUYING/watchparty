@@ -1506,6 +1506,7 @@
     const q = ($('#cr-q').value || '').trim();
     if (!q) return;
     const box = $('#cr-results');
+    box.className = 'cr-results cr-grid';
     if (!isRetry) { crRetry = 0; box.innerHTML = '<div class="cr-picked">搜索中…（全库搜索 + 验证可播性，可能要 10–40 秒）</div>'; }
     try {
       const d = await embyGet('/emby/Users/u1/Items?Recursive=true&SearchTerm=' + encodeURIComponent(q) + '&Limit=20', { ttl: 15000 });

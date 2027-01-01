@@ -593,3 +593,11 @@ input{font-family:inherit}
 .cr-picked{margin-top:8px;font-size:12px;color:#7ee0a0}
 .cr-actions{display:flex;gap:10px;margin-top:6px}
 .cr-actions .btn{flex:1;padding:12px 10px;font-size:15px}
+
+/* 创建弹窗搜索结果：3 列海报网格（之前被压成细条看不出封面） */
+.cr-results.cr-grid{display:grid !important;grid-template-columns:repeat(3,1fr);gap:8px;
+  max-height:44vh;overflow-y:auto;margin-top:8px}
+.cr-results.cr-grid .ci{width:auto;flex:none}
+.cr-results.cr-grid .ci-poster{aspect-ratio:2/3}
+.cr-results.cr-grid .ci-name{font-size:11px;height:2.9em;padding:5px 4px 0}
+.cr-results.cr-grid .cr-picked{grid-column:1/-1}
