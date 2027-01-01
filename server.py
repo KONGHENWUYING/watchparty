@@ -14,8 +14,10 @@ import base64
 import hashlib
 import json
 import os
+import shutil
 import socket
 import struct
+import subprocess
 import sys
 import threading
 import time
@@ -102,6 +104,8 @@ def emby_proxy(base, path):
 STREAM_UA = ("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
              "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1")
 _STREAM_SIGNED = {}   # item_id -> (direct_stream_url, ts)
+_FFMPEG = shutil.which("ffmpeg") or ""
+_MKV_MAGIC = b"\x1a\x45\xdf\xa3"      # EBML（Matroska/MKV 文件头）
 
 def _signed_url_for(item_id, force=False):
     """取（新鲜）DirectStreamUrl；命中 90s 缓存则秒回，否则现查 PlaybackInfo。"""
@@ -150,6 +154,58 @@ def _open_upstream(url, range_hdr):
     if range_hdr:
         hdrs["Range"] = range_hdr
     return urllib.request.urlopen(urllib.request.Request(url, headers=hdrs), timeout=120)
+
+def _stream_remux(conn, url, q):
+    """MKV → fMP4 分片流：ffmpeg 只换封装（视频 -c copy 不重编码，音频转 AAC）。
+    浏览器 <video> 不能解 MKV 容器，换成 fMP4 后就能当普通 mp4 放（HEVC 是否可播看设备）。"""
+    if not _FFMPEG:
+        return False
+    ss = 0.0
+    try:
+        ss = max(0.0, float((q.get("ss") or ["0"])[0]))
+    except Exception:
+        ss = 0.0
+    cmd = [_FFMPEG, "-hide_banner", "-loglevel", "error", "-nostdin"]
+    if ss > 0.5:
+        cmd += ["-ss", "%.2f" % ss]
+    cmd += ["-user_agent", STREAM_UA, "-i", url,
+            "-map", "0:v:0?", "-map", "0:a:0?",
+            "-c:v", "copy",
+            "-c:a", "aac", "-b:a", "128k", "-ac", "2",
+            "-sn", "-dn",
+            "-movflags", "frag_keyframe+empty_moov+default_base_moof",
+            "-f", "mp4", "pipe:1"]
+    try:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
+    except Exception:
+        return False
+    try:
+        conn.sendall(("HTTP/1.1 200 OK\r\n"
+                      "Content-Type: video/mp4\r\n"
+                      "Access-Control-Allow-Origin: *\r\n"
+                      "Cache-Control: no-store\r\n"
+                      "Transfer-Encoding: chunked\r\n"
+                      "Connection: close\r\n\r\n").encode("latin-1"))
+    except Exception:
+        try: proc.kill()
+        except Exception: pass
+        return True
+    try:
+        while True:
+            chunk = proc.stdout.read(65536)
+            if not chunk:
+                break
+            conn.sendall(("%x\r\n" % len(chunk)).encode() + chunk + b"\r\n")
+        conn.sendall(b"0\r\n\r\n")
+    except Exception:
+        pass
+    finally:
+        try: proc.kill()
+        except Exception: pass
+        try: proc.stdout.close()
+        except Exception: pass
+    return True
+
 
 def stream_one(conn, path, headers):
     """GET /stream?i=<emby_id>[&c=mp4|m3u8]  或  /stream?u=<url>[&c=..]"""
@@ -201,6 +257,13 @@ def stream_one(conn, path, headers):
         peek = first
         if first.startswith(b"#EXTM3U"):
             looks_m3u8 = True
+
+    # MKV（EBML 头）→ 浏览器解不了容器；有 ffmpeg 就现场换封装成 fMP4 再给浏览器
+    if (not looks_m3u8) and peek[:4] == _MKV_MAGIC and _FFMPEG:
+        try: resp.close()
+        except Exception: pass
+        _stream_remux(conn, base_url, q)
+        return
 
     if looks_m3u8:
         body = peek + resp.read(256 * 1024) if peek else resp.read(256 * 1024)

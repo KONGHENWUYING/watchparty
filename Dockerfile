@@ -1,4 +1,6 @@
 FROM python:3.12-alpine
+# ffmpeg：/stream 里把 MKV 转封装成 fMP4（-c:v copy，音频转 AAC），浏览器就能播 MKV 片源了
+RUN apk add --no-cache ffmpeg
 WORKDIR /app
 COPY . .
 ENV PORT=8080

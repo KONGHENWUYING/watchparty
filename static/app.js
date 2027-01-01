@@ -1331,7 +1331,7 @@
       const title = (parentName && parentName !== name && name.indexOf(parentName) < 0) ? parentName + ' · ' + name : name;
       const isM3U8 = /m3u8|mpegurl/i.test(url + ' ' + (m.Container || ''));
       const mkv = (m.Container || '').toLowerCase() === 'mkv';
-      if (mkv) toast('MKV 片源浏览器可能放不了，黑屏就换一部', 3200);
+      if (mkv) toast('MKV 片源：正在转封装成 MP4 试试（HEVC 视频要设备支持才能播）', 3200);
       S.lastEmbyItem = { Id: item.Id, Name: name, m3u8: isM3U8 }; S.embyRetried = false;
       // 有真实后端 → 走 /stream 服务端代理（防签名过期/403/CORS）；本地标签模式 → 直连
       let vurl, vkind;
