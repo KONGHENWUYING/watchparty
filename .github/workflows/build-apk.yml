@@ -1,0 +1,36 @@
+name: build-apk
+
+# 云端构建「一起看」Android WebView 壳 APK（沙箱里没有 Android SDK，用 GitHub 的 runner 来编）
+on:
+  workflow_dispatch: {}
+  push:
+    paths:
+      - "android/**"
+      - ".github/workflows/build-apk.yml"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Build debug APK
+        working-directory: android
+        run: gradle --no-daemon assembleDebug
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: watchparty-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
