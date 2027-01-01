@@ -1085,13 +1085,13 @@
     const grid = $('#emby-grid');
     grid.style.display = '';
     if (!append) grid.innerHTML = '';
-    // MediaHub 的可播性预检：Playable === false 的（死链/MKV/无源）不显示
+    // 只显示「已确认能播」的（Playable === true）；不能播 / 还没验出来的都隐藏
     const all = items || [];
-    const show = all.filter(it => !(it && it.Playable === false));
+    const show = all.filter(it => it && it.Playable === true);
     if (!show.length && !append) {
       const hid = all.length;
       grid.innerHTML = '<div class="chat-empty" style="grid-column:1/-1">' +
-        (hid ? ('这 ' + hid + ' 部目前都不可播（死链 / 仅 MKV / 无源），换个片库试试') : '这里没有内容') + '</div>';
+        (hid ? ('这一页 ' + hid + ' 部目前都播不了（已全部隐藏）— 换个片库或稍后再看') : '这里没有内容') + '</div>';
       return;
     }
     show.forEach(it => grid.appendChild(makeCard(it)));
@@ -1116,7 +1116,7 @@
         try {
           d = await embyGet('/emby/Users/u1/Items?ParentId=' + encodeURIComponent(lib.Id) + '&Recursive=true&StartIndex=0&Limit=14&Fields=Overview', { ttl: 60000 });
         } catch (e) { continue; }
-        const items = (d.Items || []).filter(it => !(it && it.Playable === false)).slice(0, 10);
+        const items = (d.Items || []).filter(it => it && it.Playable === true).slice(0, 10);
         if (!items.length) continue;
         const row = $('#quick-row');
         row.innerHTML = '';
@@ -1147,8 +1147,9 @@
       E.items = d.Items || [];
       E.total = d.TotalRecordCount != null ? d.TotalRecordCount : E.items.length;
       renderItems(E.items, false);
-      const hidN = (E.items || []).filter(it => it && it.Playable === false).length;
-      embySetStatus('《' + esc(lib.Name || id) + '》共 <b>' + E.total + '</b> 部' + (hidN ? ('（本页已隐藏 ' + hidN + ' 部不可播）') : '') + ' · 点海报选片');
+      const shownN = (E.items || []).filter(it => it && it.Playable === true).length;
+      const hidN = (E.items || []).length - shownN;
+      embySetStatus('《' + esc(lib.Name || id) + '》共 <b>' + E.total + '</b> 部' + (hidN ? ('（本页 ' + hidN + ' 部不能播，已隐藏）') : '') + ' · 点海报选片');
       $('#emby-more-wrap').classList.toggle('hidden', E.items.length >= E.total);
     } catch (e) {
       embySetStatus('读取片库失败：' + esc(e.message || e), true);
@@ -1190,7 +1191,7 @@
     const st = $('#search-status');
     grid.innerHTML = '';
     const all = SE.items || [];
-    const show = all.filter(it => !(it && it.Playable === false));
+    const show = all.filter(it => it && it.Playable === true);
     const hid = all.length - show.length;
     st.classList.remove('err');
     if (!all.length) {
@@ -1390,7 +1391,7 @@
         try {
           d = await embyGet('/emby/Users/u1/Items?ParentId=' + encodeURIComponent(lib.Id) + '&Recursive=true&StartIndex=0&Limit=16&Fields=Overview', { ttl: 120000 });
         } catch (e) { continue; }
-        const items = (d.Items || []).filter(it => !(it && it.Playable === false)).slice(0, 14);
+        const items = (d.Items || []).filter(it => it && it.Playable === true).slice(0, 14);
         if (!items.length) continue;
         const row = document.createElement('div'); row.className = 'home-row';
         const t = document.createElement('div'); t.className = 'hr-title'; t.textContent = lib.Name || '片库';
