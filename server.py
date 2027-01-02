@@ -19,6 +19,7 @@ import socket
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -27,6 +28,15 @@ import urllib.request
 import uuid
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
+# 网页版 py 源：pysrc 的「用户添加源」目录（服务器可写目录）
+try:
+    import pysrc as _PYSRC_BOOT
+    _PY_DIR = os.path.join(tempfile.gettempdir(), "wp_py")
+    os.makedirs(_PY_DIR, exist_ok=True)
+    _PYSRC_BOOT.set_dir(_PY_DIR)
+except Exception:
+    pass
+
 STATIC = os.path.join(ROOT, "static")
 WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
 
