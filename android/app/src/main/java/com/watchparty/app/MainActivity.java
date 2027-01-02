@@ -13,7 +13,6 @@ import android.os.Looper;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
-import android.view.TextureView;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
@@ -135,8 +134,6 @@ public class MainActivity extends Activity {
         playerView.setVisibility(View.GONE);
         playerView.setUseController(true);
         playerView.setKeepScreenOn(true);
-        // TextureView 渲染：横竖屏切换时画面不会黑（SurfaceView 转屏会失效）
-        try { playerView.setVideoTextureView(new TextureView(this)); } catch (Throwable t) { }
         // 控制条（播放/暂停/进度条）显示时，同步显示底部按钮条 + 顶部标题（仿影视仓）
         try {
             playerView.setControllerVisibilityListener(new PlayerView.ControllerVisibilityListener() {
