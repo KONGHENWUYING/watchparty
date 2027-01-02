@@ -2,7 +2,9 @@ package com.watchparty.app;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.net.Uri;
 import android.content.DialogInterface;
+import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
 import android.os.Bundle;
@@ -14,6 +16,7 @@ import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
+import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
@@ -50,6 +53,8 @@ public class MainActivity extends Activity {
     private TextView nextBtn;
     private TextView epBtn;
     private long lastBackAt = 0;
+    private ValueCallback<Uri[]> filePathCallback = null;
+    private static final int REQ_FILE = 4101;
     private boolean keepHidden = false;
     private ExoPlayer player;
 
@@ -87,7 +92,24 @@ public class MainActivity extends Activity {
         ws.setBuiltInZoomControls(false);
         ws.setUseWideViewPort(true);
         ws.setLoadWithOverviewMode(true);
-        web.setWebChromeClient(new WebChromeClient());
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> cb, FileChooserParams params) {
+                if (filePathCallback != null) { try { filePathCallback.onReceiveValue(null); } catch (Throwable t) { } }
+                filePathCallback = cb;
+                try {
+                    // 不用 params.createIntent()：.py/.json 的 MIME 在安卓上认不出，直接用 */*
+                    Intent it = new Intent(Intent.ACTION_GET_CONTENT);
+                    it.addCategory(Intent.CATEGORY_OPENABLE);
+                    it.setType("*/*");
+                    startActivityForResult(Intent.createChooser(it, "选择 py / json 文件"), REQ_FILE);
+                    return true;
+                } catch (Throwable t) {
+                    filePathCallback = null;
+                    return false;
+                }
+            }
+        });
         web.setWebViewClient(new WebViewClient());
         web.setBackgroundColor(0xFF0A0C12);
         web.addJavascriptInterface(new Bridge(), "AndroidNative");
@@ -482,6 +504,23 @@ public class MainActivity extends Activity {
                     + ",\"resize\":" + resizeMode
                     + ",\"error\":\"" + err + "\"}";
         }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == REQ_FILE) {
+            if (filePathCallback != null) {
+                Uri[] res = null;
+                try { res = WebChromeClient.FileChooserParams.parseResult(resultCode, data); } catch (Throwable t) { }
+                if (res == null && resultCode == RESULT_OK && data != null && data.getData() != null) {
+                    res = new Uri[] { data.getData() };
+                }
+                filePathCallback.onReceiveValue(res);
+                filePathCallback = null;
+            }
+            return;
+        }
+        super.onActivityResult(requestCode, resultCode, data);
     }
 
     @Override

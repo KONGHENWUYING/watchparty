@@ -1838,19 +1838,19 @@
   if (PYB) pyShowBtn();
   (async function pyDetect() {
     if (PYB) return;
-    try { const r = await fetch('/api/py/sources'); if (r.ok) { PYS = true; pyShowBtn(); } } catch (e) {}
+    try { const r = await fetch('/api/py/sources?_=' + Date.now()); if (r.ok) { PYS = true; pyShowBtn(); } } catch (e) {}
   })();
 
   async function pyCall(fn, ...args) {
     if (PYB) { try { return JSON.parse(PYB[fn](...args.map(String)) || '{}'); } catch (e) { return { error: String(e) }; } }
     try {
-      const r = await fetch('/api/py/call?fn=' + fn + '&o=' + encodeURIComponent(JSON.stringify(args.map(String))));
+      const r = await fetch('/api/py/call?fn=' + fn + '&o=' + encodeURIComponent(JSON.stringify(args.map(String))) + '&_=' + Date.now());
       return await r.json();
     } catch (e) { return { error: String(e) }; }
   }
   async function pySources() {
     if (PYB) { try { return JSON.parse(PYB.sources() || '[]'); } catch (e) { return []; } }
-    try { const r = await fetch('/api/py/sources'); if (r.ok) return await r.json(); } catch (e) {}
+    try { const r = await fetch('/api/py/sources?_=' + Date.now()); if (r.ok) return await r.json(); } catch (e) {}
     return [];
   }
   async function pyAddSrc(name, code) {
