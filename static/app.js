@@ -1290,23 +1290,74 @@
   }
   function closeSearch() { $('#search-modal').classList.add('hidden'); }
 
+  // 每条结果归到哪个「源」（左侧栏）
+  function pySrcLabel(it) {
+    if (!it) return '其它';
+    if (it.__py) { const m = { junso: '盘搜免登', pomo: '4K原盘' }; return (m[it.__src] || it.__src) + ' · py'; }
+    const id = String(it.Id || '');
+    if (id.indexOf('pyi:') === 0) {
+      const nm = id.split(':')[1] || '';
+      const m = { k4zone: '4K专区', zhencai4k: '臻彩4K', junso: '盘搜免登', pomo: '4K原盘' };
+      return (m[nm] || nm) + ' · py';
+    }
+    if (/^[0-9a-f]{24,}$/i.test(id)) return '免扫4K';
+    if (/^\d+$/.test(id)) return 'MediaHub资源库';
+    return '其它';
+  }
+  let SR = { src: '' };   // 当前选中的源（'' = 全部显示）
+
+  function srRow(it) {
+    const b = document.createElement('button'); b.type = 'button';
+    b.className = 'sr-row' + ((it.Playable === false && !isOkItem(it)) ? ' off' : '');
+    const sub = [];
+    if (it.ProductionYear) sub.push(String(it.ProductionYear));
+    if (it.Type === 'Series') sub.push('剧集'); else if (it.Type === 'Episode') sub.push('单集');
+    if (it.Playable === false && !isOkItem(it)) sub.push('✕ 播不了');
+    b.innerHTML = '<span class="sr-poster"><span class="ci-ph">🎞️</span></span>' +
+      '<span class="sr-meta"><b>' + esc(clip(it.Name || '未命名', 40)) + '</b>' +
+      '<i>' + esc(sub.join(' · ') || ' ') + '</i>' +
+      '<em>' + esc(pySrcLabel(it)) + '</em></span>';
+    const src = it.__py ? (it.__it && it.__it.vod_pic) : posterUrl(it.Id);
+    if (!it.__py || src) {
+      const img = document.createElement('img'); img.loading = 'lazy'; img.alt = ''; img.src = src || posterUrl(it.Id);
+      img.onerror = () => { try { img.remove(); } catch (e) {} };
+      b.querySelector('.sr-poster').prepend(img);
+    }
+    b.addEventListener('click', () => onItemClick(it, null));
+    return b;
+  }
+
   function drawSearch() {
-    const grid = $('#search-grid');
     const st = $('#search-status');
-    grid.innerHTML = '';
-    let all = (SE.items || []).slice();
-    all.sort((a, b) => (isOkItem(b) ? 1 : 0) - (isOkItem(a) ? 1 : 0));
+    const all = (SE.items || []).slice();
     const okN = all.filter(it => isOkItem(it)).length;
     st.classList.remove('err');
     if (!all.length) {
       st.innerHTML = '没找到「' + esc(SE.q) + '」';
+      $('#sr-src').innerHTML = ''; $('#sr-list').innerHTML = '';
       $('#search-more-wrap').classList.add('hidden');
       return;
     }
-    st.innerHTML = '搜索到 <b>' + SE.total + '</b> 个结果'
-      + (okN ? ' · 可播 <b style="color:#7ee0a0">' + okN + '</b> 部（排最前）' : '')
-      + (okN < all.length ? ' · 灰色 = 目前播不了' : '');
-    all.forEach(it => grid.appendChild(makeCard(it)));
+    st.innerHTML = '搜索到 <b>' + SE.total + '</b> 个结果' + (okN ? ' · 可播 <b style="color:#7ee0a0">' + okN + '</b> 部' : '') + ' · 左边选源，右边点片';
+    // 左栏：源 + 数量
+    const cnt = {};
+    all.forEach(it => { const k = pySrcLabel(it); cnt[k] = (cnt[k] || 0) + 1; });
+    if (SR.src && !cnt[SR.src]) SR.src = '';
+    const srcBox = $('#sr-src'); srcBox.innerHTML = '';
+    const mk = (label, n, key) => {
+      const b = document.createElement('button'); b.type = 'button';
+      b.className = 'sr-src-btn' + (SR.src === key ? ' on' : '');
+      b.innerHTML = '<span>' + esc(label) + '</span><em>' + n + '</em>';
+      b.addEventListener('click', () => { SR.src = key; drawSearch(); });
+      return b;
+    };
+    srcBox.appendChild(mk('全部显示', all.length, ''));
+    Object.keys(cnt).sort((x, y) => cnt[y] - cnt[x]).forEach(k => srcBox.appendChild(mk(k, cnt[k], k)));
+    // 右栏：影片行（可播的排前）
+    let list = SR.src ? all.filter(it => pySrcLabel(it) === SR.src) : all;
+    list.sort((x, y) => (isOkItem(y) ? 1 : 0) - (isOkItem(x) ? 1 : 0));
+    const box = $('#sr-list'); box.innerHTML = '';
+    list.forEach(it => box.appendChild(srRow(it)));
     $('#search-more-wrap').classList.toggle('hidden', all.length >= SE.total);
   }
 
@@ -1315,15 +1366,20 @@
     if (!q) return;
     if (SE.loading) return;
     SE.loading = true; SE.q = q;
+    SR.src = '';
     const st = $('#search-status');
     st.classList.remove('err');
     st.innerHTML = '搜索「' + esc(q) + '」…（全库搜索 + 查询可播性，约 10–40 秒）';
-    $('#search-grid').innerHTML = '';
+    $('#sr-list').innerHTML = '';
+    $('#sr-src').innerHTML = '';
     $('#search-more-wrap').classList.add('hidden');
     try {
-      const d = await embyGet('/emby/Users/u1/Items?Recursive=true&SearchTerm=' + encodeURIComponent(q) + '&Limit=' + SE.limit, { ttl: 15000 });
-      SE.items = d.Items || [];
-      SE.total = d.TotalRecordCount != null ? d.TotalRecordCount : SE.items.length;
+      const [d, pyhits] = await Promise.all([
+        embyGet('/emby/Users/u1/Items?Recursive=true&SearchTerm=' + encodeURIComponent(q) + '&Limit=' + SE.limit, { ttl: 15000 }),
+        withTimeout(pySearchAll(q), 16000)
+      ]);
+      SE.items = (pyhits || []).concat(d.Items || []);
+      SE.total = (pyhits || []).length + (d.TotalRecordCount != null ? d.TotalRecordCount : (d.Items || []).length);
       drawSearch();
       // 冷启动：可播性还在验证（全是 unknown）→ 每 5 秒自动重搜一次，最多 8 次
       const unk = SE.items.some(it => it && it.Playable === undefined);
@@ -1362,6 +1418,14 @@
   let epCtx = null;   // 当前剧集上下文 { name, eps:[...], idx }：给「上一集/下一集」用
 
   function onItemClick(it, btn) {
+    if (it && it.__py) {
+      closeSearch();
+      PY.src = it.__src;
+      try { pyBuildTabs(it.__src); } catch (e) {}
+      $('#py-modal').classList.remove('hidden');
+      pyDetail(it.__it);
+      return;
+    }
     if (it.Type === 'Series') { loadEpisodes(it); return; }
     epCtx = null;
     embyPlay(it, '', btn);
@@ -1881,6 +1945,7 @@
   function pyClose() { $('#py-modal').classList.add('hidden'); }
   async function pySetSrc(name) {
     PY.src = name;
+    const pq = $('#py-q'); if (pq) pq.value = '';
     await pyBuildTabs(name);
     $('#py-status').textContent = '读取分类…';
     $('#py-grid').innerHTML = ''; $('#py-eps').innerHTML = '';
@@ -1896,15 +1961,9 @@
     });
     if (PY.cats.length) await pyLoad(PY.cats[0].type_id, 1); else $('#py-status').textContent = '这个源没有分类';
   }
-  async function pyLoad(tid, pg) {
-    PY.tid = tid;
-    $('#py-status').textContent = '加载中…' + (PYB ? '（手机内爬虫）' : '（服务器端爬虫）');
-    const r = await pyCall('lst', PY.src, tid, String(pg));
-    if (r.error) { $('#py-status').textContent = '加载失败：' + r.error; return; }
-    PY.items = r.list || [];
-    $('#py-status').textContent = '共 ' + PY.items.length + ' 条 · ' + (PYB ? '手机内 Python 解析' : '服务器端 Python 解析');
+  function pyRenderGrid(items) {
     const g = $('#py-grid'); g.innerHTML = '';
-    PY.items.forEach(it => {
+    (items || []).forEach(it => {
       const b = document.createElement('button'); b.type = 'button'; b.className = 'ci';
       b.innerHTML = '<span class="ci-poster"><span class="ci-ph">🎞️</span></span>' +
         '<span class="ci-name">' + esc(clip(it.vod_name || '未命名', 26)) + '</span>';
@@ -1916,6 +1975,26 @@
       b.addEventListener('click', () => pyDetail(it));
       g.appendChild(b);
     });
+  }
+  async function pyLoad(tid, pg) {
+    PY.tid = tid;
+    $('#py-status').textContent = '加载中…' + (PYB ? '（手机内爬虫）' : '（服务器端爬虫）');
+    const r = await pyCall('lst', PY.src, tid, String(pg));
+    if (r.error) { $('#py-status').textContent = '加载失败：' + r.error; return; }
+    PY.items = r.list || [];
+    $('#py-status').textContent = '共 ' + PY.items.length + ' 条 · ' + (PYB ? '手机内 Python 解析' : '服务器端 Python 解析');
+    pyRenderGrid(PY.items);
+  }
+  async function pySearch() {
+    const q = ($('#py-q').value || '').trim();
+    if (!q) return;
+    $('#py-eps').innerHTML = '';
+    $('#py-status').textContent = '搜索「' + q + '」…（' + (PYB ? '手机内' : '服务器端') + ' Python 爬虫，可能要几秒）';
+    const r = await pyCall('search', PY.src, q);
+    if (r.error) { $('#py-status').textContent = '搜索失败：' + r.error; return; }
+    const list = r.list || [];
+    $('#py-status').textContent = list.length ? ('搜到 ' + list.length + ' 条（' + PY.src + '）') : ('「' + q + '」没搜到');
+    pyRenderGrid(list);
   }
   async function pyDetail(it) {
     $('#py-status').textContent = '读取详情…（' + (it.vod_name || '') + '）';
@@ -1950,6 +2029,27 @@
   }
 
   // ---- 添加 py 源（本地 .py 文件 / TVBox json 配置里的 type=3 py 站点） ----
+  function withTimeout(p, ms) {
+    return Promise.race([p, new Promise(res => setTimeout(() => res([]), ms))]);
+  }
+  // 主页「搜索」也搜 PY 源（内置 junso/pomo + 用户添加的 py/json 源）：APK 用 PySrc，网页用 /api/py
+  async function pySearchAll(q) {
+    let names = [];
+    try { const arr = await pySources(); names = (arr || []).map(x => x.name); } catch (e) {}
+    if (!names.length) return [];
+    const out = [];
+    await Promise.all(names.map(async (nm) => {
+      try {
+        const r = await pyCall('search', nm, q);
+        (r.list || []).slice(0, 12).forEach(it => {
+          out.push({ Id: 'pyx:' + nm + ':' + (it.vod_id || Math.random()), Name: it.vod_name || it.name || '', Type: 'Movie',
+                     __py: true, __src: nm, __it: it });
+        });
+      } catch (e) {}
+    }));
+    return out;
+  }
+
   const pyFileInp = $('#py-file'), pyJsonInp = $('#py-json');
   async function pyAfterAdd(msg) { $('#py-status').textContent = msg; await pyBuildTabs(PY.src); }
   const btnPyAdd = $('#btn-py-add');
@@ -1995,6 +2095,10 @@
 
   const pyBtn = $('#landing-py');
   if (pyBtn) pyBtn.addEventListener('click', pyOpen);
+  const pySearchBtn = $('#btn-py-search');
+  if (pySearchBtn) pySearchBtn.addEventListener('click', pySearch);
+  const pyQEl = $('#py-q');
+  if (pyQEl) pyQEl.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); pySearch(); } });
   const pyCloseBtn = $('#btn-close-py');
   if (pyCloseBtn) pyCloseBtn.addEventListener('click', pyClose);
 

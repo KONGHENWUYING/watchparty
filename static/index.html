@@ -249,9 +249,9 @@
   </div>
 </div>
 
-<!-- ================= 搜索弹窗（独立界面） ================= -->
+<!-- ================= 搜索弹窗（独立界面：左源 / 右影片） ================= -->
 <div id="search-modal" class="modal hidden">
-  <div class="modal-card">
+  <div class="modal-card sr-card">
     <div class="modal-head">
       <h3>🔍 搜索片名</h3>
       <button class="icon-btn" id="btn-close-search" type="button">✕</button>
@@ -260,8 +260,11 @@
       <input id="search-input" type="search" placeholder="搜片名，例如：三体 / 想见你" autocomplete="off" enterkeyhint="search">
       <button id="btn-search-go" class="btn primary sm" type="button">搜索</button>
     </div>
-    <div id="search-status" class="emby-status">输入片名 — 只显示能播的结果（4K专区 / 臻彩4K / 椰子4K / 免扫4K）</div>
-    <div id="search-grid" class="emby-grid"></div>
+    <div id="search-status" class="emby-status">输入片名 — 左边是源，右边是影片（可播的排前）</div>
+    <div class="sr-body">
+      <div id="sr-src" class="sr-src"></div>
+      <div id="sr-list" class="sr-list"></div>
+    </div>
     <div id="search-more-wrap" class="emby-more hidden">
       <button id="btn-search-more" class="btn ghost sm" type="button">加载更多</button>
     </div>
@@ -330,6 +333,10 @@
       <button id="btn-py-addjson" class="btn ghost sm" type="button">＋ 导入 json 配置</button>
     </div>
     <div id="py-cats" class="libs"></div>
+    <div class="py-search">
+      <input id="py-q" type="search" placeholder="在「盘搜免登」等当前源里搜片名…" autocomplete="off" enterkeyhint="search">
+      <button id="btn-py-search" class="btn ghost sm" type="button">搜索</button>
+    </div>
     <div id="py-status" class="emby-status"></div>
     <div id="py-grid" class="emby-grid"></div>
     <div id="py-eps"></div>
