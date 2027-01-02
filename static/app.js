@@ -1361,52 +1361,64 @@
     $('#search-more-wrap').classList.toggle('hidden', all.length >= SE.total);
   }
 
-  async function runSearch(q) {
+  let runSeq = 0;   // 搜索序号：新搜索开始后，旧搜索的迟到结果自动作废
+  async function runSearch(q, isRetry) {
     q = (q || '').trim();
     if (!q) return;
-    if (SE.loading) return;
-    SE.loading = true; SE.q = q;
-    SR.src = '';
+    const mySeq = ++runSeq;
+    SE.q = q;
     const st = $('#search-status');
-    st.classList.remove('err');
-    st.innerHTML = '搜索「' + esc(q) + '」…（全库搜索 + 查询可播性，约 10–40 秒）';
-    $('#sr-list').innerHTML = '';
-    $('#sr-src').innerHTML = '';
-    $('#search-more-wrap').classList.add('hidden');
-    try {
-      const [d, pyhits] = await Promise.all([
-        embyGet('/emby/Users/u1/Items?Recursive=true&SearchTerm=' + encodeURIComponent(q) + '&Limit=' + SE.limit, { ttl: 15000 }),
-        withTimeout(pySearchAll(q), 16000)
-      ]);
-      SE.items = (pyhits || []).concat(d.Items || []);
-      SE.total = (pyhits || []).length + (d.TotalRecordCount != null ? d.TotalRecordCount : (d.Items || []).length);
-      drawSearch();
-      // 冷启动：可播性还在验证（全是 unknown）→ 每 5 秒自动重搜一次，最多 8 次
-      const unk = SE.items.some(it => it && it.Playable === undefined);
-      const okN0 = SE.items.filter(isOkItem).length;
-      SE.retry = SE.retry || 0;
-      if (unk && okN0 === 0 && SE.retry < 8) {
-        SE.retry++;
-        st.innerHTML = '搜索到 <b>' + SE.total + '</b> 个结果 · 正在验证可播性…（' + SE.retry + '/8）';
-        setTimeout(() => { if (SE.q === q) { SE.retry++; runSearch(q, true); } }, 5000);
-      }
-    } catch (e) {
-      st.classList.add('err');
-      st.textContent = '搜索失败：' + (e.message || e);
-    } finally {
-      SE.loading = false;
+    if (!isRetry) {
+      SE.retry = 0; SE.items = []; SE.total = 0; SE.pyHits = []; SE.embyN = 0;
+      SR.src = '';
+      st.classList.remove('err');
+      st.innerHTML = '搜索「' + esc(q) + '」…（全库搜索 + 本地源 + 查询可播性，约 10–40 秒）';
+      $('#sr-list').innerHTML = '';
+      $('#sr-src').innerHTML = '';
+      $('#search-more-wrap').classList.add('hidden');
+    }
+    SE.loading = true;
+    let pyHits = SE.pyHits || [], embyItems = [], embyTotal = null;
+    const merge = () => {
+      if (mySeq !== runSeq) return;
+      SE.items = pyHits.concat(embyItems);
+      SE.embyN = embyItems.length;
+      SE.total = pyHits.length + (embyTotal != null ? embyTotal : embyItems.length);
+      if (SE.items.length) drawSearch();
+    };
+    // 全库（Emby）和本地 PY 源同时搜；本地源谁先回谁先上屏（不因某一个源慢就把全部本地结果丢掉）
+    const embyP = embyGet('/emby/Users/u1/Items?Recursive=true&SearchTerm=' + encodeURIComponent(q) + '&Limit=' + SE.limit, { ttl: 15000 })
+      .then(d => { if (mySeq !== runSeq) return; embyItems = d.Items || []; embyTotal = d.TotalRecordCount; merge(); })
+      .catch(e => { if (mySeq === runSeq) { st.classList.add('err'); st.textContent = '搜索失败：' + (e.message || e); } });
+    const pyP = isRetry ? Promise.resolve() : pySearchAll(q, (part) => {
+      if (mySeq !== runSeq) return;
+      pyHits = part; SE.pyHits = part; merge();
+    }).then(hits => { if (mySeq !== runSeq) return; pyHits = hits; SE.pyHits = hits; merge(); });
+    await Promise.all([embyP, pyP]);
+    if (mySeq !== runSeq) return;
+    SE.loading = false;
+    // 冷启动：可播性还在验证（全是 unknown）→ 每 5 秒重查全库，最多 8 次（本地源结果保留，不重搜）
+    const unk = embyItems.some(it => it && it.Playable === undefined);
+    const okN0 = embyItems.filter(isOkItem).length;
+    SE.retry = SE.retry || 0;
+    if (unk && okN0 === 0 && SE.retry < 8) {
+      SE.retry++;
+      st.innerHTML = (SE.total ? ('搜索到 <b>' + SE.total + '</b> 个结果') : '正在搜索') + ' · 正在验证可播性…（' + SE.retry + '/8）';
+      setTimeout(() => { if (SE.q === q) runSearch(q, true); }, 5000);
     }
   }
 
   async function searchMore() {
     if (SE.loading || !SE.q) return;
     SE.loading = true;
-    const start = SE.items.length;
+    const pyPart = (SE.items || []).filter(it => it && it.__py);
+    const embyPrev = (SE.items || []).slice(pyPart.length);
     try {
-      const d = await embyGet('/emby/Users/u1/Items?Recursive=true&SearchTerm=' + encodeURIComponent(SE.q) + '&StartIndex=' + start + '&Limit=' + SE.limit);
+      const d = await embyGet('/emby/Users/u1/Items?Recursive=true&SearchTerm=' + encodeURIComponent(SE.q) + '&StartIndex=' + SE.embyN + '&Limit=' + SE.limit);
       const more = d.Items || [];
-      SE.items = SE.items.concat(more);
-      SE.total = d.TotalRecordCount != null ? d.TotalRecordCount : SE.total;
+      SE.items = pyPart.concat(embyPrev.concat(more));
+      SE.embyN = embyPrev.length + more.length;
+      SE.total = pyPart.length + (d.TotalRecordCount != null ? d.TotalRecordCount : SE.embyN);
       drawSearch();
     } catch (e) {
       toast('加载更多失败：' + (e.message || e));
@@ -1553,7 +1565,8 @@
     $('#cr-url').value = '';
     $('#cr-results').innerHTML = '';
     $('#cr-picked').classList.add('hidden');
-    crPick = null;
+    crPick = null; crState = null; crSeq++; clearInterval(window.__crTick);
+    crSetStatus('');
     crTab('search');
     $('#create-modal').classList.remove('hidden');
   }
@@ -1565,72 +1578,115 @@
   }
   Array.from(document.querySelectorAll('.cr-tab')).forEach(t => t.addEventListener('click', () => crTab(t.dataset.crTab)));
 
-  let crSearchTimer = null, crRetry = 0;
+  let crSearchTimer = null, crRetry = 0, crSeq = 0, crState = null;
+  function crSetStatus(txt) { const el = $('#cr-status'); if (el) el.textContent = txt || ''; }
+
+  // 创建弹窗的搜索结果：本地 PY 源排最前，其次是可播的全库片，最后才是未验证 / 播不了的
+  function crDraw() {
+    const st = crState; if (!st) return;
+    const box = $('#cr-results'); if (!box) return;
+    box.className = 'cr-results cr-grid';
+    const embyAll = st.emby || [];
+    const embyShow = embyAll.filter(it => it && !(it.Playable === false && !isOkItem(it)));
+    const rank = it => (it.__py ? 0 : (isOkItem(it) ? 1 : 2));
+    const all = st.py.concat(embyShow).sort((a, b) => rank(a) - rank(b));
+    box.innerHTML = '';
+    if (!all.length) {
+      if (st.done) {
+        const d = document.createElement('div'); d.className = 'cr-picked'; d.style.gridColumn = '1/-1';
+        d.textContent = '没搜到「' + esc(st.q) + '」' + (st.embyUnknown ? '（还在验证可播性，稍等…）' : '');
+        box.appendChild(d);
+      }
+      return;
+    }
+    all.slice(0, 24).forEach(it => {
+      const off = (it.Playable === false && !isOkItem(it));
+      const picked = crPick && crPick.Id === it.Id && (crPick.__src || '') === (it.__src || '');
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'ci' + (off ? ' off' : '') + (picked ? ' on' : '');
+      const badge = it.__py ? ('py·' + (it.__src || '')) : (it.Type === 'Series' ? '剧集' : (it.Type === 'Episode' ? '单集' : ''));
+      b.innerHTML =
+        '<span class="ci-poster"><span class="ci-ph">🎞️</span>' +
+        (badge ? '<span class="ci-badge">' + esc(String(badge).slice(0, 10)) + '</span>' : '') +
+        (off ? '<span class="ci-off-tag">✕ 播不了</span>' : '') + '</span>' +
+        '<span class="ci-name">' + esc(clip(it.Name || '未命名', 26)) + '</span>';
+      const img = document.createElement('img');
+      img.loading = 'lazy'; img.alt = '';
+      const psrc = it.__py ? (it.__it && it.__it.vod_pic) : posterUrl(it.Id);
+      if (psrc) img.src = psrc;
+      img.onerror = () => { try { img.remove(); } catch (e) {} };
+      b.querySelector('.ci-poster').prepend(img);
+      b.addEventListener('click', () => {
+        crPick = it; pendingCreateUrl = null;
+        Array.from(box.children).forEach(c => c.classList.remove('on'));
+        b.classList.add('on');
+        $('#cr-picked').classList.remove('hidden');
+        $('#cr-picked').textContent = '已选：《' + (it.Name || '') + '》' + (it.__py ? '（本地源 · 进房后选集数播放）' : '');
+      });
+      box.appendChild(b);
+    });
+    if (all.length > 24) {
+      const d = document.createElement('div'); d.className = 'cr-picked'; d.style.gridColumn = '1/-1';
+      d.textContent = '还有 ' + (all.length - 24) + ' 条（返回主搜索可看全部）';
+      box.appendChild(d);
+    }
+  }
+
   async function crSearch(isRetry) {
     const q = ($('#cr-q').value || '').trim();
     if (!q) return;
-    const box = $('#cr-results');
-    box.className = 'cr-results cr-grid';
+    const mySeq = ++crSeq;
     if (!isRetry) {
       crRetry = 0;
-      const t0 = Date.now();
-      box.innerHTML = '<div class="cr-picked">搜索中…（全库搜索 + 验证可播性，约 10–30 秒）</div>';
+      crState = { q: q, py: [], emby: null, embyUnknown: false, done: false, t0: Date.now() };
+      $('#cr-results').innerHTML = '';
+      crSetStatus('搜索中… 已 0 秒（全库 + 本地源）');
       clearInterval(window.__crTick);
       window.__crTick = setInterval(() => {
-        const el = box.querySelector('.cr-picked'); if (el) el.textContent = '搜索中… 已 ' + Math.round((Date.now() - t0) / 1000) + ' 秒（全库搜索 + 验证可播性）';
+        if (mySeq !== crSeq || !crState || crState.done) { clearInterval(window.__crTick); return; }
+        crSetStatus('搜索中… 已 ' + Math.round((Date.now() - crState.t0) / 1000) + ' 秒（全库 + 本地源）' +
+          (crState.py.length ? ' · 本地源已找到 ' + crState.py.length + ' 条' : ''));
       }, 1000);
-    } else { clearInterval(window.__crTick); }
-    try {
-      const [d, pyhits] = await Promise.all([
-        embyGet('/emby/Users/u1/Items?Recursive=true&SearchTerm=' + encodeURIComponent(q) + '&Limit=20', { ttl: 15000 }),
-        withTimeout(pySearchAll(q), 16000)
-      ]);
+    } else {
       clearInterval(window.__crTick);
-      // 本地 PY 源（盘搜免登/4K原盘 + 用户添加的）的结果排最前
-      const all = (pyhits || []).concat((d.Items || []).filter(it => it && !(it.Playable === false && !isOkItem(it))));
-      all.sort((a, b) => (isOkItem(b) ? 1 : 0) - (isOkItem(a) ? 1 : 0));
-      const okN = all.filter(isOkItem).length;
-      const unknown = (d.Items || []).some(it => it && it.Playable === undefined);
-      box.innerHTML = '';
-      if (!all.length) {
-        box.innerHTML = '<div class="cr-picked">没搜到「' + esc(q) + '」' + (unknown ? '（还在验证可播性，稍等…）' : '') + '</div>';
-      } else {
-        all.slice(0, 24).forEach(it => {
-          const b = document.createElement('button');
-          b.type = 'button'; b.className = 'ci' + ((it.Playable === false && !isOkItem(it)) ? ' off' : '');
-          const badge = it.__py ? ('py·' + (it.__src || '')) : (it.Type === 'Series' ? '剧集' : (it.Type === 'Episode' ? '单集' : ''));
-          b.innerHTML =
-            '<span class="ci-poster"><span class="ci-ph">🎞️</span>' +
-            (badge ? '<span class="ci-badge">' + esc(String(badge).slice(0, 10)) + '</span>' : '') +
-            ((it.Playable === false && !isOkItem(it)) ? '<span class="ci-off-tag">✕ 播不了</span>' : '') + '</span>' +
-            '<span class="ci-name">' + esc(clip(it.Name || '未命名', 26)) + '</span>';
-          const img = document.createElement('img');
-          img.loading = 'lazy'; img.alt = '';
-          const psrc = it.__py ? (it.__it && it.__it.vod_pic) : posterUrl(it.Id);
-          if (psrc) img.src = psrc;
-          img.onerror = () => { try { img.remove(); } catch (e) {} };
-          b.querySelector('.ci-poster').prepend(img);
-          b.addEventListener('click', () => {
-            crPick = it; pendingCreateUrl = null;
-            Array.from(box.children).forEach(c => c.classList.remove('on'));
-            b.classList.add('on');
-            $('#cr-picked').classList.remove('hidden');
-            $('#cr-picked').textContent = '已选：《' + (it.Name || '') + '》';
-          });
-          box.appendChild(b);
-        });
-        if (!isRetry && okN === 0 && unknown && crRetry < 8) {
-          crRetry++;
-          const hint = document.createElement('div');
-          hint.className = 'cr-picked';
-          hint.style.gridColumn = '1/-1';
-          hint.textContent = '正在验证哪些能播…（' + crRetry + '/8）—— 可播的会自动排到前面';
-          box.appendChild(hint);
-          setTimeout(() => { if (($('#cr-q') || {}).value === q) crSearch(true); }, 5000);
-        }
-      }
-    } catch (e) {
-      box.innerHTML = '<div class="cr-picked">搜索失败：' + esc(e.message || e) + '</div>';
+      if (!crState || crState.q !== q) return;
+      crState.done = false;
+    }
+    const st = crState;
+    // 全库（Emby）和本地 PY 源同时搜：谁先回谁先上屏，不再因为一个慢源把本地结果全丢掉
+    const embyP = embyGet('/emby/Users/u1/Items?Recursive=true&SearchTerm=' + encodeURIComponent(q) + '&Limit=20', { ttl: 15000 })
+      .then(d => {
+        if (mySeq !== crSeq) return;
+        st.emby = d.Items || [];
+        st.embyUnknown = st.emby.some(it => it && it.Playable === undefined);
+        crDraw();
+      })
+      .catch(() => { if (mySeq !== crSeq) return; st.emby = st.emby || []; st.embyErr = true; crDraw(); });
+    const pyP = isRetry ? Promise.resolve() : pySearchAll(q, (part) => {
+      if (mySeq !== crSeq) return;
+      st.py = part; crDraw();
+      if (!st.done) crSetStatus('搜索中… 已 ' + Math.round((Date.now() - st.t0) / 1000) + ' 秒（全库 + 本地源）· 本地源已找到 ' + part.length + ' 条');
+    }).then(hits => { if (mySeq !== crSeq) return; st.py = hits; crDraw(); });
+    await Promise.all([embyP, pyP]);
+    if (mySeq !== crSeq) return;
+    st.done = true;
+    clearInterval(window.__crTick);
+    crDraw();
+    const embyAll = st.emby || [];
+    const embyShow = embyAll.filter(it => it && !(it.Playable === false && !isOkItem(it)));
+    const pyN = st.py.length;
+    const embyOk = embyAll.filter(isOkItem).length;
+    const total = pyN + embyShow.length;
+    const base = st.embyErr && !pyN
+      ? '搜索失败：全库连不上，本地源也没结果'
+      : ('搜索到 ' + total + ' 条' + (pyN ? '（本地源 ' + pyN + ' 条，排最前）' : ''));
+    // 冷启动：全库条目还没验证可播性 → 每 5 秒只重查全库，最多 8 次（本地源结果保留，不重搜）
+    if (st.embyUnknown && embyOk === 0 && embyAll.length && crRetry < 8) {
+      crRetry++;
+      crSetStatus(base + ' · 正在验证可播性…（' + crRetry + '/8）');
+      setTimeout(() => { if (crState === st && (($('#cr-q') || {}).value || '').trim() === q) crSearch(true); }, 5000);
+    } else {
+      crSetStatus(base);
     }
   }
   var $qEl = $('#cr-q');
@@ -2082,25 +2138,30 @@
     send({ t: 'video', video: { url: r.url, title: String(name || '视频').slice(0, 110), kind: 'auto' } });
   }
 
-  // ---- 添加 py 源（本地 .py 文件 / TVBox json 配置里的 type=3 py 站点） ----
-  function withTimeout(p, ms) {
-    return Promise.race([p, new Promise(res => setTimeout(() => res([]), ms))]);
-  }
-  // 主页「搜索」也搜 PY 源（内置 junso/pomo + 用户添加的 py/json 源）：APK 用 PySrc，网页用 /api/py
-  async function pySearchAll(q) {
+  // ---- 搜索本地 PY 源（内置 junso/pomo + 用户添加的 py/json 源）：APK 用 PySrc，网页用 /api/py ----
+  // 每个源并行搜、谁先回谁先上屏（onPartial 每次有新结果就会被调用）。
+  // 之前是 Promise.all + 总超时 16s：只要有一个源慢（pomo 要 17~18s），junso 已经搜到的结果也一起被扔掉。
+  async function pySearchAll(q, onPartial) {
     let names = [];
     try { const arr = await pySources(); names = (arr || []).map(x => x.name); } catch (e) {}
     if (!names.length) return [];
-    const out = [];
-    await Promise.all(names.map(async (nm) => {
-      try {
-        const r = await pyCall('search', nm, q);
+    const out = [], seen = {};
+    const info = { sources: names.length };
+    const fire = () => { if (onPartial) { try { onPartial(out.slice(), info); } catch (e) {} } };
+    const PER_SRC_MS = 20000;
+    await Promise.all(names.map(nm => Promise.race([
+      pyCall('search', nm, q).then(r => {
+        if (!r || r.error) return;
         (r.list || []).slice(0, 12).forEach(it => {
+          const key = nm + ':' + (it.vod_id || it.vod_name || '');
+          if (seen[key]) return; seen[key] = 1;
           out.push({ Id: 'pyx:' + nm + ':' + (it.vod_id || Math.random()), Name: it.vod_name || it.name || '', Type: 'Movie',
                      __py: true, __src: nm, __it: it });
         });
-      } catch (e) {}
-    }));
+        fire();
+      }).catch(() => {}),
+      new Promise(res => setTimeout(res, PER_SRC_MS))
+    ])));
     return out;
   }
 
