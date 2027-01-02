@@ -380,6 +380,9 @@ public class MainActivity extends Activity {
             }
         } catch (Throwable t) { }
         if (rotBtn != null) rotBtn.setText("⤢ 横屏");
+        // 回到网页后直接打开聊天抽屉（点了「💬 聊天」就是来聊天的）
+        try { if (web != null) web.requestFocus(); } catch (Throwable t) { }
+        evalJs("window.__openChatDrawer && window.__openChatDrawer()");
     }
 
     private void showOverlayButtons() {

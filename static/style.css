@@ -635,3 +635,11 @@ input{font-family:inherit}
 .sr-meta i{font-style:normal;font-size:11px;color:#8b93a7}
 .sr-meta em{font-style:normal;font-size:11px;color:#7c869c}
 @media (max-width:480px){ .sr-src{flex-basis:92px} }
+
+/* APK：回到原生播放器的浮动按钮 */
+.native-watch-fab{
+  position:fixed;right:14px;bottom:calc(84px + env(safe-area-inset-bottom, 0px));z-index:60;
+  padding:9px 13px;border-radius:99px;font-size:12.5px;color:#fff;
+  background:rgba(20,24,36,.86);border:1px solid rgba(255,255,255,.25);backdrop-filter:blur(6px);
+}
+.native-watch-fab:active{transform:scale(.96)}

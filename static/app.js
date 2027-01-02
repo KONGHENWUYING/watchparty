@@ -1891,6 +1891,23 @@
     toast('⏯ 切到 ' + (ep.Name || ('第 ' + (i + 1) + ' 集')), 2000);
   };
   // 安卓返回键（非播放器时）→ 先关弹窗，再回首页；都没有则由 App 提示「再按一次退出」
+  // 安卓原生「💬 聊天」按钮 / 返回网页时调：直接打开聊天抽屉（手机上是底部抽屉）
+  window.__openChatDrawer = function () { try { openSide('chat'); } catch (e) {} };
+  // 回到原生播放器（网页上浮动的「🎬 看视频」按钮用）
+  window.__showNativePlayer = function () { try { AndroidNative.showPlayer(); } catch (e) {} };
+
+  // APK 里：视频由原生 ExoPlayer 播放，网页上给一个「🎬 看视频」浮钮回到播放器
+  (function nativeWatchFab() {
+    if (!NATIVE) return;
+    const b = document.createElement('button');
+    b.id = 'native-watch-fab';
+    b.type = 'button';
+    b.className = 'native-watch-fab';
+    b.textContent = '🎬 看视频';
+    b.addEventListener('click', () => { try { AndroidNative.showPlayer(); } catch (e) {} });
+    document.body.appendChild(b);
+  })();
+
   window.__onNativeBack = function () {
     const hidden = (sel) => { const el = document.querySelector(sel); return !el || el.classList.contains('hidden'); };
     if (!hidden('#create-modal')) { crClose(); return; }
