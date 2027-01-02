@@ -95,6 +95,8 @@ public class MainActivity extends Activity {
         // 启动 APK 内置的 Python 运行时（py 爬虫在手机上跑，和影视仓同环境）
         try {
             if (!Python.isStarted()) Python.start(new AndroidPlatform(this));
+            // 告诉 pysrc 用户 py 源的存放目录（filesDir）
+            Python.getInstance().getModule("pysrc").callAttr("set_dir", getFilesDir().getAbsolutePath());
         } catch (Throwable t) { /* 启动失败就只用服务器源 */ }
         root.addView(web, new FrameLayout.LayoutParams(-1, -1));
 
@@ -343,6 +345,24 @@ public class MainActivity extends Activity {
         @JavascriptInterface public String search(String n, String key) { return callPy("search", n, key); }
         @JavascriptInterface public String detail(String n, String vid) { return callPy("detail", n, vid); }
         @JavascriptInterface public String play(String n, String flag, String pid) { return callPy("play", n, flag, pid); }
+        @JavascriptInterface public String sources() { return callPy("sources"); }
+        @JavascriptInterface public String add(String name, String code) { return callPy("add", name, code); }
+        @JavascriptInterface public String remove(String name) { return callPy("remove", name); }
+        /** 下载文本（导入 json 配置里指向的 .py 源用） */
+        @JavascriptInterface public String fetchText(String url) {
+            try {
+                java.net.HttpURLConnection c = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+                c.setConnectTimeout(12000); c.setReadTimeout(20000);
+                c.setRequestProperty("User-Agent", "Mozilla/5.0");
+                int code = c.getResponseCode();
+                java.io.InputStream ins = code >= 400 ? c.getErrorStream() : c.getInputStream();
+                java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                byte[] buf = new byte[8192]; int n;
+                while ((n = ins.read(buf)) > 0) { bo.write(buf, 0, n); if (bo.size() > 2 * 1024 * 1024) break; }
+                ins.close();
+                return new String(bo.toByteArray(), "UTF-8");
+            } catch (Throwable t) { return "ERR " + t.getMessage(); }
+        }
     }
 
     private String callPy(String fn, String... args) {

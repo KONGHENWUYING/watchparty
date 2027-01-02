@@ -601,3 +601,7 @@ input{font-family:inherit}
 .cr-results.cr-grid .ci-poster{aspect-ratio:2/3}
 .cr-results.cr-grid .ci-name{font-size:11px;height:2.9em;padding:5px 4px 0}
 .cr-results.cr-grid .cr-picked{grid-column:1/-1}
+
+/* 本地 PY 源：添加源按钮 */
+.py-add{display:flex;gap:8px;margin:-2px 0 6px}
+.py-add .btn{flex:1}

@@ -1835,11 +1835,23 @@
   const PY = { src: 'junso', cats: [], tid: '', items: [] };
   if (PYX) { const pb = $('#landing-py'); if (pb) pb.style.display = ''; }
 
-  function pyOpen() { $('#py-modal').classList.remove('hidden'); pySetSrc('junso'); }
+  function pyBuildTabs(active) {
+    const box = $('#py-src-tabs'); if (!box) return;
+    let arr = [{ name: 'junso', title: '盘搜免登' }, { name: 'pomo', title: '4K原盘' }];
+    try { const r = JSON.parse(window.PySrc.sources() || '[]'); if (r && r.length) arr = r; } catch (e) {}
+    box.innerHTML = '';
+    arr.forEach(s2 => {
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'lib' + (s2.name === active ? ' active' : '');
+      b.textContent = s2.title || s2.name;
+      b.addEventListener('click', () => pySetSrc(s2.name));
+      box.appendChild(b);
+    });
+  }
+  function pyOpen() { $('#py-modal').classList.remove('hidden'); pyBuildTabs('junso'); pySetSrc('junso'); }
   function pyClose() { $('#py-modal').classList.add('hidden'); }
   function pySetSrc(name) {
     PY.src = name;
-    Array.from(document.querySelectorAll('#py-src-tabs .lib')).forEach(b => b.classList.toggle('active', b.dataset.py === name));
+    pyBuildTabs(name);
     $('#py-status').textContent = '读取分类…';
     $('#py-grid').innerHTML = ''; $('#py-eps').innerHTML = '';
     let h = {};
@@ -1914,7 +1926,51 @@
   if (pyBtn) pyBtn.addEventListener('click', pyOpen);
   const pyCloseBtn = $('#btn-close-py');
   if (pyCloseBtn) pyCloseBtn.addEventListener('click', pyClose);
-  Array.from(document.querySelectorAll('#py-src-tabs .lib')).forEach(b => b.addEventListener('click', () => pySetSrc(b.dataset.py)));
+  // ---- 添加 py 源（本地 .py 文件 / TVBox json 配置里的 type=3 py 站点） ----
+  const pyFileInp = $('#py-file'), pyJsonInp = $('#py-json');
+  function pyAfterAdd(msg) { $('#py-status').textContent = msg; pyBuildTabs(PY.src); }
+  const btnPyAdd = $('#btn-py-add');
+  if (btnPyAdd && pyFileInp) btnPyAdd.addEventListener('click', () => pyFileInp.click());
+  if (pyFileInp) pyFileInp.addEventListener('change', async () => {
+    const files = Array.from(pyFileInp.files || []); if (!files.length) return;
+    $('#py-status').textContent = '正在添加 ' + files.length + ' 个 py 文件…';
+    let ok = 0, bad = [];
+    for (const f of files) {
+      let txt = ''; try { txt = await f.text(); } catch (e) {}
+      const nm = (f.name.replace(/\.py$/i, '').replace(/[^A-Za-z0-9_]/g, '_').slice(0, 20) || ('src' + Math.floor(Math.random() * 999)));
+      let r = {};
+      try { r = JSON.parse(window.PySrc.add(nm, txt) || '{}'); } catch (e) { r = { error: String(e) }; }
+      if (r && r.ok) ok++; else bad.push(f.name + '：' + ((r && r.error) || '失败'));
+    }
+    pyFileInp.value = '';
+    pyAfterAdd(ok ? ('✓ 已添加 ' + ok + ' 个 py 源' + (bad.length ? '；失败：' + bad.join(' / ') : '（点上方标签选它）')) : ('添加失败：' + bad.join(' / ')));
+  });
+  const btnPyAddJson = $('#btn-py-addjson');
+  if (btnPyAddJson && pyJsonInp) btnPyAddJson.addEventListener('click', () => pyJsonInp.click());
+  if (pyJsonInp) pyJsonInp.addEventListener('change', async () => {
+    const f = (pyJsonInp.files || [])[0]; if (!f) return;
+    $('#py-status').textContent = '解析 json 配置…';
+    try {
+      const j = JSON.parse(await f.text());
+      const sites = (j.sites || []).filter(s2 => s2 && Number(s2.type) === 3 && /\.py(\?|$)/i.test(String(s2.api || '')));
+      if (!sites.length) { $('#py-status').textContent = '这个 json 里没有 type=3 的 py 站点（苹果CMS/只有 jar 的配置不支持）'; pyJsonInp.value = ''; return; }
+      let ok = 0, bad = [];
+      for (const s2 of sites) {
+        $('#py-status').textContent = '下载 py 源：' + (s2.key || s2.name || '') + ' …';
+        const txt = window.PySrc.fetchText(String(s2.api));
+        if (!txt || txt.indexOf('ERR ') === 0) { bad.push((s2.key || s2.name) + '：下载失败'); continue; }
+        const nm = String(s2.key || ('src' + ok)).replace(/[^A-Za-z0-9_]/g, '_').slice(0, 20);
+        let r = {};
+        try { r = JSON.parse(window.PySrc.add(nm, txt) || '{}'); } catch (e) { r = { error: String(e) }; }
+        if (r && r.ok) ok++; else bad.push((s2.key || s2.name) + '：' + ((r && r.error) || '失败'));
+      }
+      pyJsonInp.value = '';
+      pyAfterAdd('json 配置：添加了 ' + ok + ' 个 py 源' + (bad.length ? '；失败 ' + bad.join(' / ') : ''));
+    } catch (e) {
+      $('#py-status').textContent = 'json 解析失败：' + (e.message || e);
+      pyJsonInp.value = '';
+    }
+  });
 
   // 调试句柄
   window.__wp = S;
