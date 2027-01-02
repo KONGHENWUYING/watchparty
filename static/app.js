@@ -1905,27 +1905,49 @@
     try { const r = await fetch('/api/py/sources?_=' + Date.now()); if (r.ok) { PYS = true; pyShowBtn(); } } catch (e) {}
   })();
 
+  // APK 异步桥：Java 的 pyAsync(id, fn, argsJson) 跑完回调 window.__pyCb(id, 结果文本) → 不阻塞网页
+  const _pyWaiters = {};
+  let _pySeq = 0;
+  window.__pyCb = function (id, text) {
+    const w = _pyWaiters[id]; if (!w) return;
+    delete _pyWaiters[id];
+    w.resolve(text == null ? '' : String(text));
+  };
+  function pyBridgeRaw(fn, args) {
+    return new Promise((resolve) => {
+      if (!PYB) { resolve('{"error":"no bridge"}'); return; }
+      if (typeof PYB.pyAsync !== 'function') {   // 老版本 APK：同步调，包一层
+        try { resolve(String(PYB[fn](...args))); } catch (e) { resolve('{"error":"' + String(e).replace(/"/g, "'") + '"}'); }
+        return;
+      }
+      const id = 'p' + (++_pySeq);
+      _pyWaiters[id] = { resolve: resolve };
+      try { PYB.pyAsync(id, fn, JSON.stringify(args || [])); }
+      catch (e) { delete _pyWaiters[id]; resolve('{"error":"' + String(e).replace(/"/g, "'") + '"}'); }
+      setTimeout(() => { if (_pyWaiters[id]) { delete _pyWaiters[id]; resolve('{"error":"timeout"}'); } }, 30000);
+    });
+  }
   async function pyCall(fn, ...args) {
-    if (PYB) { try { return JSON.parse(PYB[fn](...args.map(String)) || '{}'); } catch (e) { return { error: String(e) }; } }
+    if (PYB) { try { return JSON.parse((await pyBridgeRaw(fn, args.map(String))) || '{}'); } catch (e) { return { error: String(e) }; } }
     try {
       const r = await fetch('/api/py/call?fn=' + fn + '&o=' + encodeURIComponent(JSON.stringify(args.map(String))) + '&_=' + Date.now());
       return await r.json();
     } catch (e) { return { error: String(e) }; }
   }
   async function pySources() {
-    if (PYB) { try { return JSON.parse(PYB.sources() || '[]'); } catch (e) { return []; } }
+    if (PYB) { try { return JSON.parse((await pyBridgeRaw('sources', [])) || '[]'); } catch (e) { return []; } }
     try { const r = await fetch('/api/py/sources?_=' + Date.now()); if (r.ok) return await r.json(); } catch (e) {}
     return [];
   }
   async function pyAddSrc(name, code) {
-    if (PYB) { try { return JSON.parse(PYB.add(name, code) || '{}'); } catch (e) { return { error: String(e) }; } }
+    if (PYB) { try { return JSON.parse((await pyBridgeRaw('add', [name, code])) || '{}'); } catch (e) { return { error: String(e) }; } }
     try {
       const r = await fetch('/api/py/add', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: name, code: code }) });
       return await r.json();
     } catch (e) { return { error: String(e) }; }
   }
   async function pyFetchText(url) {
-    if (PYB) return PYB.fetchText(url);
+    if (PYB) return await pyBridgeRaw('fetchText', [url]);
     try { const r = await fetch('/api/pyfetch?url=' + encodeURIComponent(url)); return await r.text(); } catch (e) { return 'ERR ' + e; }
   }
 

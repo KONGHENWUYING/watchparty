@@ -367,6 +367,29 @@ public class MainActivity extends Activity {
         @JavascriptInterface public String search(String n, String key) { return callPy("search", n, key); }
         @JavascriptInterface public String detail(String n, String vid) { return callPy("detail", n, vid); }
         @JavascriptInterface public String play(String n, String flag, String pid) { return callPy("play", n, flag, pid); }
+        /** 异步调 py（不阻塞网页 JS 线程 → 不卡界面）：跑完回调 window.__pyCb(id, 结果文本) */
+        @JavascriptInterface
+        public void pyAsync(final String id, final String fn, final String argsJson) {
+            new Thread(new Runnable() { public void run() {
+                String out;
+                try {
+                    org.json.JSONArray arr = new org.json.JSONArray(argsJson == null ? "[]" : argsJson);
+                    String[] a = new String[arr.length()];
+                    for (int i = 0; i < a.length; i++) a[i] = arr.getString(i);
+                    out = callPy(fn, a);
+                } catch (Throwable t) {
+                    out = "{\"error\":\"" + String.valueOf(t.getMessage()).replace("\"", "'") + "\"}";
+                }
+                final String res = out;
+                ui.post(new Runnable() { public void run() {
+                    try {
+                        if (web != null) web.evaluateJavascript("window.__pyCb && window.__pyCb("
+                                + org.json.JSONObject.quote(id) + "," + org.json.JSONObject.quote(res) + ")", null);
+                    } catch (Throwable t) { }
+                } });
+            } }).start();
+        }
+
         @JavascriptInterface public String sources() { return callPy("sources"); }
         @JavascriptInterface public String add(String name, String code) { return callPy("add", name, code); }
         @JavascriptInterface public String remove(String name) { return callPy("remove", name); }
