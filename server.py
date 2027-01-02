@@ -787,7 +787,7 @@ def handle_ws(conn, addr, pre=b""):
 
 # ---------------------------------------------------------------- HTTP
 
-def http_serve(conn, path):
+def http_serve(conn, path, body=b""):
     qs = ""
     if "?" in path:
         path, qs = path.split("?", 1)
@@ -795,6 +795,59 @@ def http_serve(conn, path):
         path = "/index.html"
     if path == "/room" or path.startswith("/room/"):
         path = "/index.html"
+    if path == "/api/py/sources":
+        try:
+            import pysrc as _py
+            send_http(conn, 200, "application/json; charset=utf-8", _py.sources().encode())
+        except Exception as e:
+            send_http(conn, 500, "application/json", json.dumps({"error": str(e)}).encode())
+        return
+    if path == "/api/py/call":
+        try:
+            q = urllib.parse.parse_qs(qs)
+            fn = (q.get("fn") or [""])[0]
+            args = json.loads((q.get("o") or ["[]"])[0])
+            if fn not in ("home", "lst", "search", "detail", "play", "ping"):
+                send_http(conn, 400, "application/json", b'{"error":"bad fn"}')
+                return
+            import pysrc as _py
+            out = getattr(_py, fn)(*[str(a) for a in args])
+            send_http(conn, 200, "application/json; charset=utf-8", out.encode())
+        except Exception as e:
+            send_http(conn, 500, "application/json", json.dumps({"error": str(e)[:200]}).encode())
+        return
+    if path == "/api/py/add" and body:
+        try:
+            j = json.loads(body.decode("utf-8", "replace"))
+            import pysrc as _py
+            out = _py.add(j.get("name") or "", j.get("code") or "")
+            send_http(conn, 200, "application/json; charset=utf-8", out.encode())
+        except Exception as e:
+            send_http(conn, 500, "application/json", json.dumps({"ok": False, "error": str(e)[:200]}).encode())
+        return
+    if path == "/api/py/del":
+        try:
+            q = urllib.parse.parse_qs(qs)
+            import pysrc as _py
+            out = _py.remove((q.get("name") or [""])[0])
+            send_http(conn, 200, "application/json; charset=utf-8", out.encode())
+        except Exception as e:
+            send_http(conn, 500, "application/json", json.dumps({"ok": False, "error": str(e)[:200]}).encode())
+        return
+    if path == "/api/pyfetch":
+        try:
+            q = urllib.parse.parse_qs(qs)
+            u = (q.get("url") or [""])[0]
+            if not (u.startswith("http://") or u.startswith("https://")):
+                send_http(conn, 400, "text/plain", b"bad url")
+                return
+            rq = urllib.request.Request(u, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(rq, timeout=25) as r:
+                txt = r.read(2 * 1024 * 1024)
+            send_http(conn, 200, "text/plain; charset=utf-8", txt)
+        except Exception as e:
+            send_http(conn, 502, "text/plain", ("ERR " + str(e)[:150]).encode())
+        return
     if path == "/api/emby-config":
         body = json.dumps({"base": EMBY_BASE}).encode()
         send_http(conn, 200, "application/json; charset=utf-8", body)
@@ -902,6 +955,19 @@ def handle_conn(conn, addr):
             conn.settimeout(None)
             handle_ws(conn, addr, data)
             return
+        body = b""
+        if method == "POST":
+            try:
+                clen = int(headers.get("content-length") or 0)
+            except Exception:
+                clen = 0
+            body = data.split(b"\r\n\r\n", 1)[1] if b"\r\n\r\n" in data else b""
+            while len(body) < clen and clen < 4 * 1024 * 1024:
+                ch = conn.recv(65536)
+                if not ch:
+                    break
+                body += ch
+            body = body[:clen] if clen else body
         conn.settimeout(15)
         # 视频 Range
         clean = path.split("?")[0]
@@ -912,7 +978,7 @@ def handle_conn(conn, addr):
         if clean.lower().endswith((".mp4", ".webm", ".mkv")) and os.path.isfile(fp):
             serve_range(conn, fp, headers)
             return
-        http_serve(conn, path)
+        http_serve(conn, path, body)
     except Exception:
         pass
     finally:

@@ -1830,15 +1830,45 @@
     toast('⏯ 切到 ' + (ep.Name || ('第 ' + (ni + 1) + ' 集')), 2000);
   };
 
-  // ------------------------------------------------------------------ 本地 PY 源（APK 内置 Chaquopy Python 跑 junso/pomo）
-  const PYX = !!(window.PySrc && typeof window.PySrc.ping === 'function');
+  // ------------------------------------------------------------------ PY 源（APK=内置 Python；网页=服务器 /api/py/*）
+  const PYB = (window.PySrc && typeof window.PySrc.ping === 'function') ? window.PySrc : null;
+  let PYS = false;   // 网页版：服务器端能跑 py
   const PY = { src: 'junso', cats: [], tid: '', items: [] };
-  if (PYX) { const pb = $('#landing-py'); if (pb) pb.style.display = ''; }
+  function pyShowBtn() { const pb = $('#landing-py'); if (pb) pb.style.display = ''; }
+  if (PYB) pyShowBtn();
+  (async function pyDetect() {
+    if (PYB) return;
+    try { const r = await fetch('/api/py/sources'); if (r.ok) { PYS = true; pyShowBtn(); } } catch (e) {}
+  })();
 
-  function pyBuildTabs(active) {
+  async function pyCall(fn, ...args) {
+    if (PYB) { try { return JSON.parse(PYB[fn](...args.map(String)) || '{}'); } catch (e) { return { error: String(e) }; } }
+    try {
+      const r = await fetch('/api/py/call?fn=' + fn + '&o=' + encodeURIComponent(JSON.stringify(args.map(String))));
+      return await r.json();
+    } catch (e) { return { error: String(e) }; }
+  }
+  async function pySources() {
+    if (PYB) { try { return JSON.parse(PYB.sources() || '[]'); } catch (e) { return []; } }
+    try { const r = await fetch('/api/py/sources'); if (r.ok) return await r.json(); } catch (e) {}
+    return [];
+  }
+  async function pyAddSrc(name, code) {
+    if (PYB) { try { return JSON.parse(PYB.add(name, code) || '{}'); } catch (e) { return { error: String(e) }; } }
+    try {
+      const r = await fetch('/api/py/add', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: name, code: code }) });
+      return await r.json();
+    } catch (e) { return { error: String(e) }; }
+  }
+  async function pyFetchText(url) {
+    if (PYB) return PYB.fetchText(url);
+    try { const r = await fetch('/api/pyfetch?url=' + encodeURIComponent(url)); return await r.text(); } catch (e) { return 'ERR ' + e; }
+  }
+
+  async function pyBuildTabs(active) {
     const box = $('#py-src-tabs'); if (!box) return;
-    let arr = [{ name: 'junso', title: '盘搜免登' }, { name: 'pomo', title: '4K原盘' }];
-    try { const r = JSON.parse(window.PySrc.sources() || '[]'); if (r && r.length) arr = r; } catch (e) {}
+    let arr = await pySources();
+    if (!arr || !arr.length) arr = [{ name: 'junso', title: '盘搜免登' }, { name: 'pomo', title: '4K原盘' }];
     box.innerHTML = '';
     arr.forEach(s2 => {
       const b = document.createElement('button'); b.type = 'button'; b.className = 'lib' + (s2.name === active ? ' active' : '');
@@ -1847,15 +1877,14 @@
       box.appendChild(b);
     });
   }
-  function pyOpen() { $('#py-modal').classList.remove('hidden'); pyBuildTabs('junso'); pySetSrc('junso'); }
+  async function pyOpen() { $('#py-modal').classList.remove('hidden'); await pyBuildTabs('junso'); await pySetSrc('junso'); }
   function pyClose() { $('#py-modal').classList.add('hidden'); }
-  function pySetSrc(name) {
+  async function pySetSrc(name) {
     PY.src = name;
-    pyBuildTabs(name);
+    await pyBuildTabs(name);
     $('#py-status').textContent = '读取分类…';
     $('#py-grid').innerHTML = ''; $('#py-eps').innerHTML = '';
-    let h = {};
-    try { h = JSON.parse(window.PySrc.home(name) || '{}'); } catch (e) { h = { error: String(e) }; }
+    const h = await pyCall('home', name);
     PY.cats = h.class || [];
     if (h.error) { $('#py-status').textContent = '读取失败：' + h.error; return; }
     const cats = $('#py-cats'); cats.innerHTML = '';
@@ -1865,16 +1894,15 @@
       b.addEventListener('click', () => pyLoad(c.type_id, 1));
       cats.appendChild(b);
     });
-    if (PY.cats.length) pyLoad(PY.cats[0].type_id, 1); else $('#py-status').textContent = '这个源没有分类';
+    if (PY.cats.length) await pyLoad(PY.cats[0].type_id, 1); else $('#py-status').textContent = '这个源没有分类';
   }
-  function pyLoad(tid, pg) {
+  async function pyLoad(tid, pg) {
     PY.tid = tid;
-    $('#py-status').textContent = '加载中…（手机内爬虫）';
-    let r = {};
-    try { r = JSON.parse(window.PySrc.lst(PY.src, tid, String(pg)) || '{}'); } catch (e) { r = { error: String(e) }; }
+    $('#py-status').textContent = '加载中…' + (PYB ? '（手机内爬虫）' : '（服务器端爬虫）');
+    const r = await pyCall('lst', PY.src, tid, String(pg));
     if (r.error) { $('#py-status').textContent = '加载失败：' + r.error; return; }
     PY.items = r.list || [];
-    $('#py-status').textContent = '共 ' + PY.items.length + ' 条 · 手机内 Python 解析（和影视仓同环境）';
+    $('#py-status').textContent = '共 ' + PY.items.length + ' 条 · ' + (PYB ? '手机内 Python 解析' : '服务器端 Python 解析');
     const g = $('#py-grid'); g.innerHTML = '';
     PY.items.forEach(it => {
       const b = document.createElement('button'); b.type = 'button'; b.className = 'ci';
@@ -1889,10 +1917,9 @@
       g.appendChild(b);
     });
   }
-  function pyDetail(it) {
+  async function pyDetail(it) {
     $('#py-status').textContent = '读取详情…（' + (it.vod_name || '') + '）';
-    let d = {};
-    try { d = JSON.parse(window.PySrc.detail(PY.src, String(it.vod_id)) || '{}'); } catch (e) { d = { error: String(e) }; }
+    const d = await pyCall('detail', PY.src, String(it.vod_id));
     const v = (d.list || [])[0];
     if (!v) { $('#py-status').textContent = '详情失败：' + (d.error || '空'); return; }
     const froms = String(v.vod_play_from || '').split('$$');
@@ -1913,22 +1940,18 @@
       });
     });
   }
-  function pyPlay(flag, pid, name) {
+  async function pyPlay(flag, pid, name) {
     $('#py-status').textContent = '解析播放地址…（夸克免登，几秒钟）';
-    let r = {};
-    try { r = JSON.parse(window.PySrc.play(PY.src, flag, pid) || '{}'); } catch (e) { r = { error: String(e) }; }
+    const r = await pyCall('play', PY.src, flag, pid);
     if (!r.url) { $('#py-status').textContent = '解析失败：' + (r.msg || r.error || '无地址'); return; }
     pyClose();
-    toast('▶ 播放 ' + (name || '本地源视频'), 2200);
+    toast('▶ 播放 ' + (name || 'PY 源视频'), 2200);
     send({ t: 'video', video: { url: r.url, title: String(name || '视频').slice(0, 110), kind: 'auto' } });
   }
-  const pyBtn = $('#landing-py');
-  if (pyBtn) pyBtn.addEventListener('click', pyOpen);
-  const pyCloseBtn = $('#btn-close-py');
-  if (pyCloseBtn) pyCloseBtn.addEventListener('click', pyClose);
+
   // ---- 添加 py 源（本地 .py 文件 / TVBox json 配置里的 type=3 py 站点） ----
   const pyFileInp = $('#py-file'), pyJsonInp = $('#py-json');
-  function pyAfterAdd(msg) { $('#py-status').textContent = msg; pyBuildTabs(PY.src); }
+  async function pyAfterAdd(msg) { $('#py-status').textContent = msg; await pyBuildTabs(PY.src); }
   const btnPyAdd = $('#btn-py-add');
   if (btnPyAdd && pyFileInp) btnPyAdd.addEventListener('click', () => pyFileInp.click());
   if (pyFileInp) pyFileInp.addEventListener('change', async () => {
@@ -1938,12 +1961,11 @@
     for (const f of files) {
       let txt = ''; try { txt = await f.text(); } catch (e) {}
       const nm = (f.name.replace(/\.py$/i, '').replace(/[^A-Za-z0-9_]/g, '_').slice(0, 20) || ('src' + Math.floor(Math.random() * 999)));
-      let r = {};
-      try { r = JSON.parse(window.PySrc.add(nm, txt) || '{}'); } catch (e) { r = { error: String(e) }; }
+      const r = await pyAddSrc(nm, txt);
       if (r && r.ok) ok++; else bad.push(f.name + '：' + ((r && r.error) || '失败'));
     }
     pyFileInp.value = '';
-    pyAfterAdd(ok ? ('✓ 已添加 ' + ok + ' 个 py 源' + (bad.length ? '；失败：' + bad.join(' / ') : '（点上方标签选它）')) : ('添加失败：' + bad.join(' / ')));
+    await pyAfterAdd(ok ? ('✓ 已添加 ' + ok + ' 个 py 源' + (bad.length ? '；失败：' + bad.join(' / ') : '（点上方标签选它）')) : ('添加失败：' + bad.join(' / ')));
   });
   const btnPyAddJson = $('#btn-py-addjson');
   if (btnPyAddJson && pyJsonInp) btnPyAddJson.addEventListener('click', () => pyJsonInp.click());
@@ -1957,20 +1979,24 @@
       let ok = 0, bad = [];
       for (const s2 of sites) {
         $('#py-status').textContent = '下载 py 源：' + (s2.key || s2.name || '') + ' …';
-        const txt = window.PySrc.fetchText(String(s2.api));
+        const txt = await pyFetchText(String(s2.api));
         if (!txt || txt.indexOf('ERR ') === 0) { bad.push((s2.key || s2.name) + '：下载失败'); continue; }
         const nm = String(s2.key || ('src' + ok)).replace(/[^A-Za-z0-9_]/g, '_').slice(0, 20);
-        let r = {};
-        try { r = JSON.parse(window.PySrc.add(nm, txt) || '{}'); } catch (e) { r = { error: String(e) }; }
+        const r = await pyAddSrc(nm, txt);
         if (r && r.ok) ok++; else bad.push((s2.key || s2.name) + '：' + ((r && r.error) || '失败'));
       }
       pyJsonInp.value = '';
-      pyAfterAdd('json 配置：添加了 ' + ok + ' 个 py 源' + (bad.length ? '；失败 ' + bad.join(' / ') : ''));
+      await pyAfterAdd('json 配置：添加了 ' + ok + ' 个 py 源' + (bad.length ? '；失败 ' + bad.join(' / ') : ''));
     } catch (e) {
       $('#py-status').textContent = 'json 解析失败：' + (e.message || e);
       pyJsonInp.value = '';
     }
   });
+
+  const pyBtn = $('#landing-py');
+  if (pyBtn) pyBtn.addEventListener('click', pyOpen);
+  const pyCloseBtn = $('#btn-close-py');
+  if (pyCloseBtn) pyCloseBtn.addEventListener('click', pyClose);
 
   // 调试句柄
   window.__wp = S;
