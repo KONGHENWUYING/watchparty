@@ -13,6 +13,8 @@ import android.os.Looper;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
+import android.view.TextureView;
+import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
@@ -22,6 +24,7 @@ import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
+import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -34,6 +37,9 @@ import androidx.media3.common.PlaybackException;
 import androidx.media3.common.Player;
 import androidx.media3.exoplayer.ExoPlayer;
 import androidx.media3.ui.PlayerView;
+import androidx.media3.ui.DefaultTimeBar;
+import androidx.media3.ui.TimeBar;
+import androidx.media3.common.MimeTypes;
 
 /**
  * 一起看 Android 壳：WebView 负责房间同步/聊天（网页），
@@ -52,6 +58,9 @@ public class MainActivity extends Activity {
     private TextView prevBtn;
     private TextView nextBtn;
     private TextView epBtn;
+    private LinearLayout bottomBar;
+    private TextView titleBar;
+    private long remuxStartMs = 0;
     private long lastBackAt = 0;
     private ValueCallback<Uri[]> filePathCallback = null;
     private static final int REQ_FILE = 4101;
@@ -126,6 +135,18 @@ public class MainActivity extends Activity {
         playerView.setVisibility(View.GONE);
         playerView.setUseController(true);
         playerView.setKeepScreenOn(true);
+        // TextureView 渲染：横竖屏切换时画面不会黑（SurfaceView 转屏会失效）
+        try { playerView.setVideoTextureView(new TextureView(this)); } catch (Throwable t) { }
+        // 控制条（播放/暂停/进度条）显示时，同步显示底部按钮条 + 顶部标题（仿影视仓）
+        try {
+            playerView.setControllerVisibilityListener(new PlayerView.ControllerVisibilityListener() {
+                @Override public void onVisibilityChanged(int visibility) {
+                    boolean show = (visibility == View.VISIBLE) && playerView.getVisibility() == View.VISIBLE;
+                    if (bottomBar != null) bottomBar.setVisibility(show ? View.VISIBLE : View.GONE);
+                    if (titleBar != null) titleBar.setVisibility(show ? View.VISIBLE : View.GONE);
+                }
+            });
+        } catch (Throwable t) { }
         root.addView(playerView, new FrameLayout.LayoutParams(-1, -1));
 
         // 横屏/竖屏 切换按钮（原生播放器显示时出现）
@@ -162,52 +183,150 @@ public class MainActivity extends Activity {
         });
         root.addView(chatBtn, clp);
 
-        // 「⚙ 解码」按钮：自动 → 硬解 → 软解 循环切换（模仿影视仓的解码设置）
-        try {
-            resizeMode = getPreferences(MODE_PRIVATE).getInt("resizeMode", 0);
-        } catch (Throwable t) { resizeMode = 0; }
+        // 画面比例/收起状态 的本地记忆
+        try { resizeMode = getPreferences(MODE_PRIVATE).getInt("resizeMode", 0); } catch (Throwable t) { resizeMode = 0; }
         try { keepHidden = getPreferences(MODE_PRIVATE).getBoolean("keepHidden", false); } catch (Throwable t) { keepHidden = false; }
-        decBtn = new TextView(this);
-        decBtn.setTextSize(13f);
-        decBtn.setTextColor(0xFFFFFFFF);
-        decBtn.setBackgroundColor(0xB3000000);
-        decBtn.setPadding(34, 18, 34, 18);
-        decBtn.setVisibility(View.GONE);
-        FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(
+
+        // ===== 底部操作条（仿影视仓）：上集 / 下集 / 重播 / 刷新 / 片尾 / 选集 / 设置 =====
+        bottomBar = new LinearLayout(this);
+        bottomBar.setOrientation(LinearLayout.HORIZONTAL);
+        bottomBar.setBackgroundColor(0xB3000000);
+        bottomBar.setGravity(Gravity.CENTER);
+        bottomBar.setVisibility(View.GONE);
+        String[] labels = {"⏮ 上集", "⏭ 下集", "↺ 重播", "⟳ 刷新", "⏭ 片尾", "☰ 选集", "▣ 设置"};
+        for (int i = 0; i < labels.length; i++) {
+            TextView b = new TextView(this);
+            b.setText(labels[i]);
+            b.setTextSize(12f);
+            b.setTextColor(0xFFFFFFFF);
+            b.setPadding(0, 20, 0, 20);
+            b.setGravity(Gravity.CENTER);
+            final int bi = i;
+            b.setOnClickListener(new View.OnClickListener() {
+                @Override public void onClick(View v) { onBottomBarClick(bi); }
+            });
+            bottomBar.addView(b, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        }
+        FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+        blp.gravity = Gravity.BOTTOM;
+        blp.setMargins(0, 0, 0, 96);
+        root.addView(bottomBar, blp);
+
+        // 顶部：片名标题（仿影视仓）
+        titleBar = new TextView(this);
+        titleBar.setTextSize(13f);
+        titleBar.setTextColor(0xFFFFFFFF);
+        titleBar.setBackgroundColor(0x66000000);
+        titleBar.setPadding(22, 8, 22, 8);
+        titleBar.setSingleLine(true);
+        titleBar.setVisibility(View.GONE);
+        FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
-        dlp.gravity = Gravity.TOP | Gravity.END;
-        dlp.setMargins(0, 190, 24, 0);
-        decBtn.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { cycleResize(); }
-        });
-        root.addView(decBtn, dlp);
+        tlp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        tlp.setMargins(0, 34, 0, 0);
+        root.addView(titleBar, tlp);
+
         updateResizeText();
         applyResize();
 
-        // 「⏮ 上集 / ⏭ 下集」按钮（剧集切换）
-        prevBtn = makeOverlayBtn("⏮ 上集", 290);
-        prevBtn.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { evalJs("window.__epStep && window.__epStep(-1)"); }
-        });
-        root.addView(prevBtn, topRightParams(290));
-        nextBtn = makeOverlayBtn("⏭ 下集", 390);
-        nextBtn.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { evalJs("window.__epStep && window.__epStep(1)"); }
-        });
-        root.addView(nextBtn, topRightParams(390));
-
-        // 「☰ 选集」：网页里把当前剧集的集数列表传过来 → 原生弹窗选
-        epBtn = makeOverlayBtn("☰ 选集", 490);
-        epBtn.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { evalJs("window.__openEpisodes && window.__openEpisodes()"); }
-        });
-        root.addView(epBtn, topRightParams(490));
-
         setContentView(root);
+        attachTimeBarListener();
         if (savedInstanceState == null) web.loadUrl(START_URL);
-
         ui.post(ticker);
     }
+
+    /** 底部操作条：上集 / 下集 / 重播 / 刷新 / 片尾 / 选集 / 设置（画面比例） */
+    private void onBottomBarClick(int idx) {
+        switch (idx) {
+            case 0: evalJs("window.__epStep && window.__epStep(-1)"); break;
+            case 1: evalJs("window.__epStep && window.__epStep(1)"); break;
+            case 2: doSeek(0); break;                      // 重播
+            case 3:                                        // 刷新：原地重载
+                try {
+                    if (lastNativeUrl != null && !lastNativeUrl.isEmpty()) {
+                        boolean pw = player != null && player.getPlayWhenReady();
+                        releasePlayer();
+                        buildAndPlay(lastNativeUrl, 0, pw, 1f);
+                    }
+                } catch (Throwable t) { }
+                break;
+            case 4:                                        // 片尾（最后 30 秒）
+                try {
+                    long d = player != null ? player.getDuration() : 0;
+                    if (d > 60000) doSeek((d + remuxStartMs) / 1000.0 - 30);
+                } catch (Throwable t) { }
+                break;
+            case 5: evalJs("window.__openEpisodes && window.__openEpisodes()"); break;
+            case 6: cycleResize(); break;
+        }
+    }
+
+    /** 转封装流（/stream 无 raw=1、非 m3u8）→ 不能随机 seek，要带 ss= 重新转封装 */
+    private boolean isRemuxStream() {
+        return lastNativeUrl != null && lastNativeUrl.contains("/stream")
+                && !lastNativeUrl.contains("raw=1") && !lastNativeUrl.contains("c=m3u8");
+    }
+
+    private void doSeek(double secondsAbs) {
+        if (player == null) return;
+        if (isRemuxStream() && secondsAbs > 1.5) { remuxSeekTo(secondsAbs); return; }
+        try { player.seekTo(Math.max(0L, (long) (secondsAbs * 1000))); } catch (Throwable t) { }
+    }
+
+    /** 转封装流 seek：换 ?ss=<秒> 的流从目标位置重新转封装（1-3 秒起播） */
+    private void remuxSeekTo(double secondsAbs) {
+        try {
+            String base = lastNativeUrl.replaceAll("([?&])ss=[^&]*", "$1").replace("?&", "?").replaceAll("[?&]$", "");
+            int ss = (int) Math.floor(secondsAbs);
+            String u = base + (base.indexOf('?') >= 0 ? "&" : "?") + "ss=" + ss;
+            boolean pw = player != null && player.getPlayWhenReady();
+            float rt = player != null ? player.getPlaybackParameters().speed : 1f;
+            releasePlayer();
+            lastNativeUrl = u;
+            buildAndPlay(u, 0, pw, rt);
+        } catch (Throwable t) { }
+    }
+
+    /** 进度条拖动（DefaultTimeBar）→ 转封装流拖动 = 重新转封装到目标位置 */
+    private void attachTimeBarListener() {
+        try {
+            DefaultTimeBar tb = findTimeBar(playerView);
+            if (tb == null) return;
+            tb.addListener(new TimeBar.OnScrubListener() {
+                @Override public void onScrubStart(TimeBar timeBar, long position) { }
+                @Override public void onScrubMove(TimeBar timeBar, long position) { }
+                @Override public void onScrubStop(TimeBar timeBar, long position, boolean canceled) {
+                    try {
+                        if (canceled || player == null) return;
+                        long cur = player.getCurrentPosition();
+                        if (Math.abs(position - cur) > 1200) doSeek((position + remuxStartMs) / 1000.0);
+                    } catch (Throwable t) { }
+                }
+            });
+        } catch (Throwable t) { }
+    }
+
+    private DefaultTimeBar findTimeBar(View v) {
+        if (v instanceof DefaultTimeBar) return (DefaultTimeBar) v;
+        if (v instanceof ViewGroup) {
+            ViewGroup g = (ViewGroup) v;
+            for (int i = 0; i < g.getChildCount(); i++) {
+                DefaultTimeBar r = findTimeBar(g.getChildAt(i));
+                if (r != null) return r;
+            }
+        }
+        return null;
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        try {
+            if (rotBtn != null) rotBtn.setText(newConfig.orientation == Configuration.ORIENTATION_LANDSCAPE ? "⤢ 竖屏" : "⤢ 横屏");
+        } catch (Throwable t) { }
+    }
+
 
     private final Runnable ticker = new Runnable() {
         @Override public void run() {
@@ -256,9 +375,8 @@ public class MainActivity extends Activity {
         if (rotBtn != null) rotBtn.setVisibility(View.GONE);
         if (chatBtn != null) chatBtn.setVisibility(View.GONE);
         if (decBtn != null) decBtn.setVisibility(View.GONE);
-        if (prevBtn != null) prevBtn.setVisibility(View.GONE);
-        if (nextBtn != null) nextBtn.setVisibility(View.GONE);
-        if (epBtn != null) epBtn.setVisibility(View.GONE);
+        if (bottomBar != null) bottomBar.setVisibility(View.GONE);
+        if (titleBar != null) titleBar.setVisibility(View.GONE);
         try {
             if (getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE) {
                 setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
@@ -271,9 +389,8 @@ public class MainActivity extends Activity {
         if (rotBtn != null) rotBtn.setVisibility(View.VISIBLE);
         if (chatBtn != null) chatBtn.setVisibility(View.VISIBLE);
         if (decBtn != null) decBtn.setVisibility(View.VISIBLE);
-        if (prevBtn != null) prevBtn.setVisibility(View.VISIBLE);
-        if (nextBtn != null) nextBtn.setVisibility(View.VISIBLE);
-        if (epBtn != null) epBtn.setVisibility(View.VISIBLE);
+        if (bottomBar != null) bottomBar.setVisibility(View.VISIBLE);
+        if (titleBar != null) { titleBar.setText(lastNativeTitle); titleBar.setVisibility(View.VISIBLE); }
     }
 
     /** 横屏/竖屏 切换（有些手机自动旋转是关的，给个按钮强制转） */
@@ -292,6 +409,7 @@ public class MainActivity extends Activity {
         lastNativeUrl = url != null ? url : "";
         lastNativeTitle = title != null ? title : "";
         lastError = "";
+        if (titleBar != null) titleBar.setText(lastNativeTitle);
         buildAndPlay(lastNativeUrl, 0, true, 1f);
         if (keepHidden) {
             // 转屏重建后仍是「收起播放器」状态：只出声，网页可见（点「🎬 看视频」再展开）
@@ -316,7 +434,17 @@ public class MainActivity extends Activity {
                 }
             });
             playerView.setPlayer(player);
-            player.setMediaItem(MediaItem.fromUri(url));
+            // 本流起始偏移（转封装流带 ?ss=N 时：网页看到的时间 = 播放位置 + N）
+            remuxStartMs = 0;
+            try {
+                java.util.regex.Matcher mm = java.util.regex.Pattern.compile("[?&]ss=(\\d+)")
+                        .matcher(url == null ? "" : url);
+                if (mm.find()) remuxStartMs = Long.parseLong(mm.group(1)) * 1000L;
+            } catch (Throwable t) { }
+            MediaItem.Builder mb = new MediaItem.Builder().setUri(url);
+            if (url != null && (url.contains("c=m3u8") || url.toLowerCase().contains(".m3u8")))
+                mb.setMimeType(MimeTypes.APPLICATION_M3U8);
+            player.setMediaItem(mb.build());
             player.setPlaybackSpeed(rate > 0 ? rate : 1f);
             if (posMs > 0) player.seekTo(posMs);
             player.setPlayWhenReady(playing);
@@ -441,24 +569,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void seekTo(final double seconds) {
-            ui.post(new Runnable() { public void run() {
-                if (player == null) return;
-                boolean remuxStream = lastNativeUrl != null && !lastNativeUrl.contains("raw=1")
-                        && !lastNativeUrl.contains("m3u8");
-                if (remuxStream && seconds > 1.5) {
-                    // 转封装流不可随机 seek → 带 ss= 从目标位置重新转封装（1-3 秒起播）
-                    try {
-                        String base = lastNativeUrl.replaceAll("([?&])ss=[^&]*", "$1").replace("?&", "?").replaceAll("[?&]$", "");
-                        String u = base + (base.indexOf('?') >= 0 ? "&" : "?") + "ss=" + Math.round(seconds);
-                        boolean pw = player.getPlayWhenReady();
-                        float rt = player.getPlaybackParameters().speed;
-                        releasePlayer();
-                        buildAndPlay(u, 0, pw, rt);
-                    } catch (Throwable t) { }
-                } else {
-                    player.seekTo(Math.max(0L, (long) (seconds * 1000)));
-                }
-            } });
+            ui.post(new Runnable() { public void run() { doSeek(seconds); } });
         }
 
         @JavascriptInterface
@@ -522,8 +633,8 @@ public class MainActivity extends Activity {
             String err = lastError == null ? "" : lastError.replace("\\", "\\\\").replace("\"", "'");
             return "{\"playing\":" + stPlaying
                     + ",\"ready\":" + stReady
-                    + ",\"time\":" + (stTimeMs / 1000.0)
-                    + ",\"duration\":" + (stDurMs / 1000.0)
+                    + ",\"time\":" + ((stTimeMs + remuxStartMs) / 1000.0)
+                    + ",\"duration\":" + ((stDurMs + remuxStartMs) / 1000.0)
                     + ",\"resize\":" + resizeMode
                     + ",\"error\":\"" + err + "\"}";
         }

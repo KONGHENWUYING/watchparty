@@ -1571,10 +1571,23 @@
     if (!q) return;
     const box = $('#cr-results');
     box.className = 'cr-results cr-grid';
-    if (!isRetry) { crRetry = 0; box.innerHTML = '<div class="cr-picked">搜索中…（全库搜索 + 验证可播性，可能要 10–40 秒）</div>'; }
+    if (!isRetry) {
+      crRetry = 0;
+      const t0 = Date.now();
+      box.innerHTML = '<div class="cr-picked">搜索中…（全库搜索 + 验证可播性，约 10–30 秒）</div>';
+      clearInterval(window.__crTick);
+      window.__crTick = setInterval(() => {
+        const el = box.querySelector('.cr-picked'); if (el) el.textContent = '搜索中… 已 ' + Math.round((Date.now() - t0) / 1000) + ' 秒（全库搜索 + 验证可播性）';
+      }, 1000);
+    } else { clearInterval(window.__crTick); }
     try {
-      const d = await embyGet('/emby/Users/u1/Items?Recursive=true&SearchTerm=' + encodeURIComponent(q) + '&Limit=20', { ttl: 15000 });
-      const all = (d.Items || []).filter(it => it && !(it.Playable === false && !isOkItem(it)));
+      const [d, pyhits] = await Promise.all([
+        embyGet('/emby/Users/u1/Items?Recursive=true&SearchTerm=' + encodeURIComponent(q) + '&Limit=20', { ttl: 15000 }),
+        withTimeout(pySearchAll(q), 16000)
+      ]);
+      clearInterval(window.__crTick);
+      // 本地 PY 源（盘搜免登/4K原盘 + 用户添加的）的结果排最前
+      const all = (pyhits || []).concat((d.Items || []).filter(it => it && !(it.Playable === false && !isOkItem(it))));
       all.sort((a, b) => (isOkItem(b) ? 1 : 0) - (isOkItem(a) ? 1 : 0));
       const okN = all.filter(isOkItem).length;
       const unknown = (d.Items || []).some(it => it && it.Playable === undefined);
@@ -1582,17 +1595,19 @@
       if (!all.length) {
         box.innerHTML = '<div class="cr-picked">没搜到「' + esc(q) + '」' + (unknown ? '（还在验证可播性，稍等…）' : '') + '</div>';
       } else {
-        all.slice(0, 18).forEach(it => {
+        all.slice(0, 24).forEach(it => {
           const b = document.createElement('button');
           b.type = 'button'; b.className = 'ci' + ((it.Playable === false && !isOkItem(it)) ? ' off' : '');
-          const badge = it.Type === 'Series' ? '剧集' : (it.Type === 'Episode' ? '单集' : '');
+          const badge = it.__py ? ('py·' + (it.__src || '')) : (it.Type === 'Series' ? '剧集' : (it.Type === 'Episode' ? '单集' : ''));
           b.innerHTML =
             '<span class="ci-poster"><span class="ci-ph">🎞️</span>' +
-            (badge ? '<span class="ci-badge">' + badge + '</span>' : '') +
+            (badge ? '<span class="ci-badge">' + esc(String(badge).slice(0, 10)) + '</span>' : '') +
             ((it.Playable === false && !isOkItem(it)) ? '<span class="ci-off-tag">✕ 播不了</span>' : '') + '</span>' +
             '<span class="ci-name">' + esc(clip(it.Name || '未命名', 26)) + '</span>';
           const img = document.createElement('img');
-          img.loading = 'lazy'; img.alt = ''; img.src = posterUrl(it.Id);
+          img.loading = 'lazy'; img.alt = '';
+          const psrc = it.__py ? (it.__it && it.__it.vod_pic) : posterUrl(it.Id);
+          if (psrc) img.src = psrc;
           img.onerror = () => { try { img.remove(); } catch (e) {} };
           b.querySelector('.ci-poster').prepend(img);
           b.addEventListener('click', () => {
@@ -2096,19 +2111,38 @@
     $('#py-status').textContent = '解析 json 配置…';
     try {
       const j = JSON.parse(await f.text());
-      const sites = (j.sites || []).filter(s2 => s2 && Number(s2.type) === 3 && /\.py(\?|$)/i.test(String(s2.api || '')));
-      if (!sites.length) { $('#py-status').textContent = '这个 json 里没有 type=3 的 py 站点（苹果CMS/只有 jar 的配置不支持）'; pyJsonInp.value = ''; return; }
-      let ok = 0, bad = [];
-      for (const s2 of sites) {
-        $('#py-status').textContent = '下载 py 源：' + (s2.key || s2.name || '') + ' …';
+      const all = Array.isArray(j) ? j : (j.sites || j.site || []);
+      // ① TVBox py 站点（type 3 且 api 是 .py）
+      const pySites = all.filter(s2 => s2 && Number(s2.type) === 3 && /\.py(\?|$)/i.test(String(s2.api || '')));
+      // ② 苹果CMS JSON API 站点（type 1/0 且 api 是 http 直链接口）→ 由内置 CMS 适配器来读
+      const cmsSites = all.filter(s2 => s2 && (Number(s2.type) === 1 || Number(s2.type) === 0) &&
+        /^https?:\/\//i.test(String(s2.api || '')) && !/\.(py|jar)(\?|$)/i.test(String(s2.api || '')));
+      if (!pySites.length && !cmsSites.length) {
+        $('#py-status').textContent = '这个 json 里没有可用的站点（只支持 type=3 的 py 站点和 type=1 的 CMS 接口；只有 jar 的配置不支持）';
+        pyJsonInp.value = ''; return;
+      }
+      let ok = 0, bad = [], used = {};
+      const uniq = (s2, i) => {
+        let nm = String(s2.key || s2.name || ('src' + i)).replace(/[^A-Za-z0-9_]/g, '_').slice(0, 20) || ('src' + i);
+        if (used[nm]) nm = nm + '_' + i;
+        used[nm] = 1; return nm;
+      };
+      for (let i = 0; i < pySites.length; i++) {
+        const s2 = pySites[i]; const nm = uniq(s2, i);
+        $('#py-status').textContent = '下载 py 源（' + (i + 1) + '/' + pySites.length + '）：' + (s2.key || s2.name || '') + ' …';
         const txt = await pyFetchText(String(s2.api));
         if (!txt || txt.indexOf('ERR ') === 0) { bad.push((s2.key || s2.name) + '：下载失败'); continue; }
-        const nm = String(s2.key || ('src' + ok)).replace(/[^A-Za-z0-9_]/g, '_').slice(0, 20);
         const r = await pyAddSrc(nm, txt);
         if (r && r.ok) ok++; else bad.push((s2.key || s2.name) + '：' + ((r && r.error) || '失败'));
       }
+      for (let i = 0; i < cmsSites.length; i++) {
+        const s2 = cmsSites[i]; const nm = 'cms' + uniq(s2, i);
+        $('#py-status').textContent = '添加 CMS 接口（' + (i + 1) + '/' + cmsSites.length + '）：' + (s2.name || s2.key || '') + ' …';
+        const r = await pyAddSrc(nm, JSON.stringify({ __cms: String(s2.api) }));
+        if (r && r.ok) ok++; else bad.push((s2.name || s2.key) + '：' + ((r && r.error) || '失败'));
+      }
       pyJsonInp.value = '';
-      await pyAfterAdd('json 配置：添加了 ' + ok + ' 个 py 源' + (bad.length ? '；失败 ' + bad.join(' / ') : ''));
+      await pyAfterAdd('json 配置：添加了 ' + ok + ' 个源（py ' + pySites.length + ' / CMS ' + cmsSites.length + '）' + (bad.length ? '；失败 ' + bad.join(' / ') : '（点上方标签选它）'));
     } catch (e) {
       $('#py-status').textContent = 'json 解析失败：' + (e.message || e);
       pyJsonInp.value = '';
